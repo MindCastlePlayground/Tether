@@ -53,7 +53,7 @@ For an existing tab, use `availableTabs()` and pass the selected `tabId` with `m
 
 If a release error follows a task failure, retain both in the diagnostic result rather than losing the original failure. Report uncertainty if a write or release timed out; closing the transport revokes connection-bound access but does not prove an earlier website action failed.
 
-Click activates its authorized tab before pointer checks, including popups. Frame controls accept `frame=iframe#vendor >> input[name=company]`; returned refs keep the frame document scope and expire when the element is replaced.
+Direct and replayed interactions leave tab selection to the browser. For a link that opens a popup, use its verified HTTP(S) destination with `createTab` to open it in the background. Frame controls accept `frame=iframe#vendor >> input[name=company]`; returned refs keep the frame document scope and expire when the element is replaced.
 
 ## Network inspection
 
@@ -79,7 +79,7 @@ Capture covers the authorized page target and same-process frames. Separate work
 
 ## Python client
 
-Add `<checkout>/prototype/python` to your script's import path or place a script there. Set `BB_CLIENT_CONFIG` to the absolute path of `.local/python.json` before creating the client. No browser method names are translated.
+Add `<checkout>/prototype/python` to your script's import path or place a script there. Node `loadConfig()` and Python `BridgeClient.from_env()` support `clientConfig` or `runtime` in the user settings located by `tether config path`. To select a separate Python identity, set `BB_CLIENT_CONFIG` to the absolute path of `.local/python.json`. No browser method names are translated.
 
 ```python
 from client import BridgeClient

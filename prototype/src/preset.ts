@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Params } from './protocol.js';
 
-/** Operation trace and saved presets. Filled values stay as given, including passwords. */
+/** Session tasks supply parameter names. Legacy presets retain explicit values. */
 export class Trace {
   static readonly Limit = 100;
   static readonly Value = 16_000;
   static readonly Ops = ['list', 'export', 'clear'];
-  static readonly Methods = new Set(['navigate', 'click', 'fill', 'wait', 'assert']);
+  static readonly Methods = new Set(['navigate', 'click', 'fill', 'press', 'hover', 'wait', 'assert']);
   private rows = new Map<string, Params[]>();
 
   note(client: string, method: string, params: Params, result?: Params, thrown?: string): void {
@@ -17,6 +17,9 @@ export class Trace {
       status: error || result?.passed === false ? 'failed' : 'ok',
     };
     if (result?.sideEffect) entry.sideEffect = result.sideEffect;
+    if (method === 'press' && result?.sideEffect === 'applied') entry.key = params.key;
+    if (result?.taskId) entry.taskId = result.taskId;
+    if (result?.input) entry.input = result.input;
     if (error) entry.error = error;
     for (const key of ['sessionId', 'pageId', 'seq', 'selector', 'ref'] as const) if (params[key] !== undefined) entry[key] = params[key];
     if (method === 'navigate' && typeof params.url === 'string') entry.url = params.url.slice(0, 2000);

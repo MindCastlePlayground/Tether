@@ -1,6 +1,6 @@
 import { WebSocket } from 'ws';
-import { join } from 'node:path';
 import { Config } from './config.js';
+import { Preferences } from './preferences.js';
 import { BrokerLifecycle } from './lifecycle.js';
 import { Limit, NativeStatus as Status, BrokerControl as C, PolicyKey } from './protocol.js';
 
@@ -17,7 +17,7 @@ export class NativeHost {
   constructor(private cfg:any,origin:string,file:string){
     if(origin!==`chrome-extension://${cfg.extensionId}/`)throw Error(Status.Origin);
     if(new URL(cfg.url).hostname!=='127.0.0.1')throw Error(Status.Config);
-    Config.endpoint(cfg);
+    Config.connection(cfg);
     this.life=new BrokerLifecycle(file);
     this.file=file;
     process.stdin.on('data',(data:Buffer)=>this.feed(data));
@@ -56,10 +56,8 @@ export class NativeHost {
   }
   // The build on disk lets an already loaded extension notice an upgrade and reload itself.
   private build():string|undefined{
-    try{
-      const m=Config.load(join(Config.extension(this.file),C.Manifest));const b=m.version_name??m.version;
-      return typeof b==='string'?b:undefined;
-    }catch{return undefined;}
+    const release = Config.extensionRelease(this.file);
+    return release.build ?? release.version;
   }
   // Recover on our own after a Broker restart; older extensions never send probes.
   private later():void{
@@ -73,6 +71,11 @@ export class NativeHost {
       const size=this.input.readUInt32LE(0);if(size===0||size>Limit.Frame)return this.stop(Status.Frame);if(this.input.length<size+4)return;
       const body=this.input.subarray(4,size+4);this.input=this.input.subarray(size+4);
       let msg:any;try{msg=JSON.parse(body.toString('utf8'));}catch{return this.stop(Status.Frame);}
+      if (msg?.type === Preferences.Request) {
+        const response = Preferences.handle(this.file, msg);
+        NativeHost.write(Buffer.from(JSON.stringify(response)));
+        continue;
+      }
       if(msg?.type===C.Type){
         if(msg.action===C.Mode&&C.Modes.includes(msg.mode))this.enqueue(()=>this.cycle(msg.mode,msg.restore===true));
         else if(msg.action===C.Probe)this.enqueue(()=>this.cycle());

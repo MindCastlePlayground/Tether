@@ -35,7 +35,7 @@ function port() {
 function ctl(cfg, path) {
   return new Promise((resolveCtl, reject) => {
     const url = new URL(cfg.url); url.protocol = 'https:'; url.pathname = path;
-    const req = httpsRequest(url, { method: 'POST', ...Config.tls(cfg) }, res => {
+    const req = httpsRequest(url, { method: 'POST', ...Config.connection(cfg) }, res => {
       res.resume(); res.on('end', () => res.statusCode === 200 ? resolveCtl() : reject(Error(`control_http_${res.statusCode}`)));
     });
     req.on('error', reject); req.end();

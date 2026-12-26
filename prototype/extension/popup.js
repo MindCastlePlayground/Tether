@@ -38,6 +38,7 @@ class Popup {
     const version = this.api.runtime.getManifest?.()?.version;
     const versionEl = this.doc.getElementById('version');
     if (versionEl) versionEl.textContent = version ? `v${version}` : '';
+    this.doc.getElementById('global-settings').addEventListener('click', () => this.api.runtime.openOptionsPage());
     this.doc.getElementById('language').addEventListener('change', async event => {
       await this.locale.set(event.target.value);
       this.localize();

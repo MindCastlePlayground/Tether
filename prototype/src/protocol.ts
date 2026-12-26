@@ -1,6 +1,6 @@
 export class Brand {
   static readonly Name = 'tether';
-  static readonly Version = '3.6.0';
+  static readonly Version = '3.7.0';
 }
 export class NativeStatus {
   static readonly Type = 'native.status';
@@ -33,7 +33,7 @@ export class PolicyKey {
 }
 export enum Method {
   Request = 'requestSession', Status = 'approvalStatus', Tabs = 'listTabs', Create = 'createTab',
-  Close = 'closeTab', Release = 'release', Html = 'html', Fill = 'fill', Click = 'click',
+  Close = 'closeTab', Release = 'release', Html = 'html', Fill = 'fill', Click = 'click', Press = 'press', Hover = 'hover',
   Navigate = 'navigate', Capabilities = 'capabilities', Attach = 'cdpAttach', CDP = 'cdp',
   Detach = 'cdpDetach', Event = 'cdpEvent', Heartbeat = 'heartbeat', Lost = 'clientLost', Available = 'availableTabs',
   Snapshot = 'snapshot', Locate = 'locate', Network = 'network', Execute = 'execute'
@@ -42,6 +42,7 @@ export class Limit {
   static readonly Payload = 'payload_too_large';
   static readonly Frame = 512 * 1024;
   static readonly Wait = 20_000;
+  static readonly ImageWait = 6_000;
   static readonly Heartbeat = 5_000;
   static readonly Records = 1000;
   static readonly Clients = 64;
@@ -59,8 +60,8 @@ export class Wire {
 export type Params = Record<string, any>;
 export interface RPC { jsonrpc: string; id?: string | number; method?: string; params?: Params; result?: any; error?: {code:number;message:string}; }
 export type Forward = (method: string, params: Params) => Promise<any>;
-export const PUBLIC = new Set<string>([Method.Request,Method.Status,Method.Tabs,Method.Create,Method.Close,Method.Release,Method.Html,Method.Fill,Method.Click,Method.Navigate,Method.Capabilities,Method.Available,Method.Snapshot,Method.Locate,Method.Network,Method.Execute]);
-export const WRITES = new Set<string>([Method.Create,Method.Close,Method.Release,Method.Fill,Method.Click,Method.Navigate,Method.Execute]);
+export const PUBLIC = new Set<string>([Method.Request,Method.Status,Method.Tabs,Method.Create,Method.Close,Method.Release,Method.Html,Method.Fill,Method.Click,Method.Press,Method.Hover,Method.Navigate,Method.Capabilities,Method.Available,Method.Snapshot,Method.Locate,Method.Network,Method.Execute]);
+export const WRITES = new Set<string>([Method.Create,Method.Close,Method.Release,Method.Fill,Method.Click,Method.Press,Method.Hover,Method.Navigate,Method.Execute]);
 export class Autostart {
   static readonly Client = 'BB_CLIENT_CONFIG';
   static readonly Flag = 'BB_BROKER_AUTOSTART';
@@ -142,8 +143,14 @@ export class BrokerControl {
 }
 /** Element lookup used by snapshot, locate, fill and click. */
 export class Find {
+  static readonly Probe = Symbol('condition');
+  static readonly Interactions = new Set<string>([Method.Click, Method.Fill, Method.Press, Method.Hover]);
+  static permission(method: string): Action {
+    if (Find.Reads.has(method)) return Action.Observe;
+    return method === Method.Fill ? Action.Fill : Action.Click;
+  }
   /** Engine methods that run in Playwright, and the reads that share the observe policy action. */
-  static readonly Engine = new Set<string>([Method.Html, Method.Fill, Method.Click, Method.Snapshot, Method.Locate]);
+  static readonly Engine = new Set<string>([Method.Html, Method.Fill, Method.Click, Method.Press, Method.Hover, Method.Snapshot, Method.Locate]);
   static readonly Reads = new Set<string>([Method.Snapshot, Method.Locate, Method.Html]);
   static readonly Wait = 3000;
   static readonly Step = 250;
@@ -203,6 +210,8 @@ export class FindHint {
   static readonly XPathText = 'XPath text() only matches text nodes that are direct children; the text is nested in descendants (span/div). Tether retried with normalize-space(.). Prefer a ref from snapshot or role=<role>[name="..."].';
   static readonly Fallback = 'A supported shorthand was resolved without dropping its scope or constraints. Prefer the returned ref for the next action.';
   static readonly Retarget = 'The match was a text node wrapper inside a control; Tether acted on its nearest actionable ancestor.';
+  static readonly Caption = 'No exact accessible name. Use text with exact:true for a visible caption or try a partial name.';
+  static readonly Many = 'Only some matches are shown. Use exact:true, a role, terms, or a narrower scope to disambiguate.';
   static readonly Missing = 'Nothing matched within the requested constraints. Call snapshot or locate with scope and text/role, then use a returned ref.';
   static readonly Ambiguous = 'Several visible elements match. Pick one candidate selector or a ref from snapshot; nothing was clicked or filled.';
   static readonly Stale = 'This ref is no longer available in this document. Call snapshot or locate again; same-name elements are never substituted.';

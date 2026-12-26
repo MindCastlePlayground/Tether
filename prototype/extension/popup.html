@@ -148,6 +148,25 @@
       display: none;
     }
 
+    #auto-badge { margin-left: auto; }
+    #global-settings {
+      display: inline-flex;
+      gap: 5px;
+      align-items: center;
+      flex: none;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 8px;
+      color: var(--ink-secondary);
+      background: var(--surface-alt);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    #global-settings:hover { color: var(--teal-ink); border-color: var(--teal-border); }
+    #global-settings:focus-visible { outline: 2px solid var(--teal-ink); outline-offset: 2px; }
+
     .lang-picker {
       display: flex;
       align-items: center;
@@ -912,6 +931,12 @@
       </div>
     </div>
     <span id="auto-badge" class="auto-badge" data-i18n="autoApprovalBadge" hidden>Auto-approving</span>
+    <button id="global-settings" type="button">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>
+      </svg>
+      <span data-i18n="globalSettings">Global settings</span>
+    </button>
   </header>
   <div id="live-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
   <div id="live-pending" class="sr-only" aria-live="polite" aria-atomic="true"></div>

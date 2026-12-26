@@ -46,7 +46,7 @@ test('broker mock host gets ask; denial does not consume sequence; invalid polic
  const hc=Config.load('.local/host.json');hc.url='wss://127.0.0.1:18449/bridge';
  const broker=new Broker(cfg);let host;const calls=[];
  try{
-  await broker.start();host=new WebSocket(hc.url,Config.tls(hc));await once(host,'open');
+  await broker.start();host=new WebSocket(hc.url,Config.connection(hc));await once(host,'open');
   host.on('message',raw=>{const m=JSON.parse(raw);calls.push(m);host.send(JSON.stringify({jsonrpc:Wire.Version,id:m.id,result:m.method===Method.Tabs?[{pageId:'p',url:'https://bank.com/a'}]:{ok:true}}));});
   await broker.handle('script',{jsonrpc:Wire.Version,id:1,method:Method.Request,params:{mode:K.New}});
   assert.equal(calls.find(m=>m.method===Method.Request).params[K.Ask],true);
@@ -63,7 +63,7 @@ test('queued write re-checks policy against the page origin at execution time',a
  const hc=Config.load('.local/host.json');hc.url='wss://127.0.0.1:18450/bridge';
  const broker=new Broker(cfg);let host;let tabs=0;
  try{
-  await broker.start();host=new WebSocket(hc.url,Config.tls(hc));await once(host,'open');
+  await broker.start();host=new WebSocket(hc.url,Config.connection(hc));await once(host,'open');
   host.on('message',raw=>{const m=JSON.parse(raw);const url=m.method===Method.Tabs&&tabs++>0?'https://bank.com/':'https://shop.com/';host.send(JSON.stringify({jsonrpc:Wire.Version,id:m.id,result:m.method===Method.Tabs?[{pageId:'p',url}]:{ok:true}}));});
   broker.clients.set('script',{});
   const msg={jsonrpc:Wire.Version,id:3,method:Method.Fill,params:{sessionId:'s',pageId:'p',seq:1,selector:'input',value:'x'}};

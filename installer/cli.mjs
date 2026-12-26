@@ -14,15 +14,16 @@ import { Service } from './service.mjs';
 import { Browser } from './browser.mjs';
 import { PolicyFile } from './policy.mjs';
 import { Update } from '../prototype/scripts/update.mjs';
+import { Settings } from '../prototype/src/settings.mjs';
 
 export class Cli {
   static ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   static parse(args) {
     const command = args[0]?.startsWith('--') ? Cmd.HELP : args.shift() || Cmd.HELP;
     if (!Install.COMMANDS.includes(command)) throw new Error(`Unknown command: ${command}`);
-    const options = { project: process.cwd(), browser: 'chrome', language: Lang.detect() };
+    const options = { project: process.cwd() };
     const policy = command === Cmd.POLICY;
-    if (policy && args[0] && !args[0].startsWith('--')) options.action = args.shift();
+    if ((policy || command === Cmd.CONFIG) && args[0] && !args[0].startsWith('--')) options.action = args.shift();
     if (options.action === Policy.ACTION.DEFAULT && args[0] && !args[0].startsWith('--')) options.value = args.shift();
     const values = policy ? [...Install.VALUES, ...Policy.VALUES] : command === Cmd.RECORDS ? [Arg.RUNTIME, Arg.HOME, InstallOption.OUTPUT] : [...Install.VALUES, InstallOption.EXTENSION_DIR];
     const flags = policy ? [...Install.FLAGS, ...Policy.FLAGS] : [...Install.FLAGS, ...Install.EXTRA_FLAGS];
@@ -32,9 +33,23 @@ export class Cli {
       if (!token.startsWith('--')) throw new Error(`Unexpected argument: ${token}`);
       const key = token.slice(2);
       if (flags.includes(key)) options[key] = true;
-      else if (values.includes(key) && args[0] && !args[0].startsWith('--')) options[key] = args.shift();
+      else if ((key === Arg.CONFIG || values.includes(key)) && args[0] && !args[0].startsWith('--')) options[key] = args.shift();
       else throw new Error(`Unknown or missing option: --${key}`);
     }
+    if (options.config) options.config = path.resolve(options.config);
+    const file = options.config ?? Settings.file();
+    if (command !== Cmd.CONFIG && command !== Cmd.HELP && !options.help) {
+      const settings = Settings.read(file, !!options.config || process.env[Settings.ENV] !== undefined);
+      options.inheritLanguage = !options.language && fs.existsSync(file);
+      options.language ??= settings.language;
+      options.browser ??= settings.browser;
+      if (!options.home && !options.runtime) {
+        options.runtime = settings.runtime;
+        options.clientConfig = Settings.client(settings);
+      } else if (settings.runtime || settings.clientConfig) options.pinClient = true;
+    }
+    options.language ??= Lang.detect();
+    options.browser ??= 'chrome';
     if (options.scope !== undefined && ![Scope.PROJECT, Scope.USER].includes(options.scope)) throw new Error('Scope must be project or user');
     if (!Install.LANGUAGES.includes(options.language)) throw new Error('Language must be en or zh-CN');
     if (!Install.BROWSERS.includes(options.browser)) throw new Error('Browser must be chrome or edge');
@@ -44,6 +59,10 @@ export class Cli {
     return { command: options.help ? Cmd.HELP : command, options };
   }
   static help(language) {
+    console.log(language === 'zh-CN' ? 'tether --version  显示当前安装器的版本号。' : 'tether --version  Print this installer’s release version.');
+    console.log(language === 'zh-CN'
+      ? 'tether config path | init  查看或初始化用户级配置。可用 --config PATH 或 TETHER_CONFIG_FILE 指定文件。'
+      : 'tether config path | init  Locate or initialize user settings. Override with --config PATH or TETHER_CONFIG_FILE.');
     console.log(language === 'zh-CN'
       ? 'tether install --no-certificate [--home PATH]：全新安装时仅在本机使用无证书连接。'
       : 'tether install --no-certificate [--home PATH]: use a certificate-free loopback connection on a fresh install.');
@@ -96,6 +115,19 @@ export class Cli {
     return 0;
   }
   static scope(name, options) { return options.scope ?? Scope.DEFAULT; }
+  static config(options) {
+    const file = options.config ?? Settings.file();
+    const action = options.action ?? 'path';
+    if (action === 'init' && !options[Install.OPTION.DRY]) {
+      const runtime = Cli.root(options);
+      const config = { ...Settings.DEFAULTS };
+      if (options.home || options.runtime || fs.existsSync(path.join(runtime, ServiceKey.AGENT))) config.runtime = runtime;
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    } else if (!['path', 'init'].includes(action)) throw new Error('Use tether config path or tether config init');
+    console.log(file);
+    return 0;
+  }
   static root(options) { return options.runtime ? path.resolve(options.runtime) : path.join(path.resolve(options.home || path.join(process.env.LOCALAPPDATA || os.homedir(), 'Tether')), 'runtime'); }
   static extension(runtime, options) {
     return Runtime.location(runtime, options);
@@ -103,7 +135,10 @@ export class Cli {
   static plans(options, runtime) {
     const names = [...new Set((options.agent || '').split(',').filter(Boolean))];
     if (!names.length) throw new Error('Select at least one --agent');
-    const entry = { command: path.join(runtime, '.local', 'mcp.exe'), args: [], env: { BB_LANGUAGE: options.language } };
+    const env = options.inheritLanguage ? {} : { BB_LANGUAGE: options.language };
+    if (options.config || process.env[Settings.ENV]) env[Settings.ENV] = options.config ?? Settings.file();
+    if (options.pinClient) env.BB_CLIENT_CONFIG = path.join(runtime, ServiceKey.AGENT);
+    const entry = { command: path.join(runtime, '.local', 'mcp.exe'), args: [], env };
     const context = { project: path.resolve(options.project), userHome: os.homedir(), codexHome: process.env.CODEX_HOME, configHome: process.env.XDG_CONFIG_HOME, dshHome: process.env.DSH_HOME };
     return names.map(name => {
       const dest = Agents.paths(name, Cli.scope(name, options), context);
@@ -111,7 +146,7 @@ export class Cli {
       let text;
       try { text = Agents.edit(name, before, entry, Boolean(options[InstallOption.FORCE])); }
       catch (error) { throw error instanceof Conflict ? new Conflict(`${dest.config}: ${error.message}`) : error; }
-      const location = { server: Install.SERVER, runtime, mcpCommand: entry.command, clientConfig: path.join(runtime, '.local', 'agent.json'), agent: name, configFile: dest.config, language: options.language };
+      const location = { server: Install.SERVER, runtime, mcpCommand: entry.command, clientConfig: options.clientConfig ?? path.join(runtime, '.local', 'agent.json'), agent: name, configFile: dest.config, language: options.language };
       const skills = Files.skill(path.join(Cli.ROOT, 'skills', Install.SKILL), dest.skill, location, Boolean(options[InstallOption.FORCE] || options[InstallOption.UPGRADE]));
       return { name, ...dest, before, text, skills };
     });
@@ -137,7 +172,7 @@ export class Cli {
     return valid ? 0 : 1;
   }
   static async records(runtime, options) {
-    const file = path.join(runtime, ServiceKey.AGENT.replaceAll('/', path.sep));
+    const file = options.clientConfig ?? path.join(runtime, ServiceKey.AGENT.replaceAll('/', path.sep));
     const { BridgeClient, loadConfig } = await import(pathToFileURL(path.join(runtime, 'dist', 'client.js')).href);
     const client = new BridgeClient(await loadConfig(file));
     try {
@@ -219,13 +254,18 @@ export class Cli {
     return report;
   }
   static env() {
-    const language = Lang.detect();
-    const root = Cli.root({});
+    const { options } = Cli.parse([Cmd.INSTALL]);
+    const { language } = options;
+    const root = Cli.root(options);
     const browsers = Install.BROWSERS.filter(name => Browser.plan(name, root).exe);
     const agents = Detect.find(process.env, os.homedir(), fs.existsSync);
     return { language, root, ...Cli.state(root), agents, browsers, cwd: process.cwd(), home: path.dirname(root), check: Cli.check };
   }
   static async main(args) {
+    if (args.length === 1 && args[0] === '--version') {
+      console.log(Install.VERSION);
+      return 0;
+    }
     if (!args.length && process.stdin.isTTY && process.stdout.isTTY) {
       const env = Cli.env();
       const prompted = await Wizard.run(new Tui({}, Copy.of(env.language)), env);
@@ -234,6 +274,7 @@ export class Cli {
     }
     const { command, options } = Cli.parse([...args]);
     if (command === Cmd.HELP) { Cli.help(options.language); return 0; }
+    if (command === Cmd.CONFIG) return Cli.config(options);
     const runtime = Cli.root(options);
     if (command === Cmd.UPDATE) return Update.apply(runtime, options.language, Boolean(options[Install.OPTION.DRY]));
     if (command === Cmd.ROLLBACK) return Cli.rollback(runtime, options);
@@ -257,7 +298,7 @@ export class Cli {
     if (options[Install.OPTION.DRY]) return 0;
     if (process.platform !== 'win32') throw new Error('Native host setup currently supports Windows only. --dry-run works on other platforms.');
     Runtime.prepare(runtime, path.join(Cli.ROOT, 'prototype'), options);
-    Runtime.sync(runtime, options);
+    Runtime.sync(runtime, { ...options, settingsFile: options.config ?? process.env[Settings.ENV] });
     for (const plan of plans) {
       // Abort rather than overwrite a config edited during setup.
       if (Files.read(plan.config) !== plan.before) throw new Error(`Configuration changed during setup: ${plan.config}. Run install again.`);

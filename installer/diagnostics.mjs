@@ -4,7 +4,7 @@ import { InstallOption, ServiceKey } from './constants.mjs';
 
 export class Diagnostics {
   static async online(runtime, options, report) {
-    const file = path.join(runtime, ServiceKey.AGENT.replaceAll('/', path.sep));
+    const file = options.clientConfig ?? path.join(runtime, ServiceKey.AGENT.replaceAll('/', path.sep));
     const clientFile = pathToFileURL(path.join(runtime, 'dist', 'client.js')).href;
     let client;
     report.connection = { configuration: 'pending', tls: 'pending', authentication: 'pending', broker: 'pending', browser: 'pending' };
@@ -29,6 +29,6 @@ export class Diagnostics {
       report.valid = false;
     } finally { client?.close(); }
     console.log(JSON.stringify(report, null, 2));
-    return report.valid && report.connection?.broker === 'responsive' && report.connection.browser === 'responsive' && report.browser?.versionMatch !== false && report.browser?.policy?.valid !== false ? 0 : 1;
+    return report.valid && report.connection?.broker === 'responsive' && report.connection.browser === 'responsive' && report.browser?.versionMatch !== false && report.browser?.buildMatch !== false && report.browser?.policy?.valid !== false ? 0 : 1;
   }
 }

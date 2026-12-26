@@ -28,7 +28,7 @@ export class Policy {
     }catch{this.valid=false;}
   }
   summary():{default:Effect;rules:number;valid:boolean}{this.load();return {default:this.valid?this.data[K.Default]:Effect.Deny,rules:this.valid?this.data[K.Rules].length:0,valid:this.valid};}
-  check(client:string,action:Action|null,origin:string|null):Effect {
+  check(client:string,action:Action|null,origin:string|null,structured=false):Effect {
     this.load();if(!this.valid)throw Error(K.Invalid);
     if(action===null)return Effect.Allow;
     let url:URL|undefined;try{if(origin)url=new URL(origin);}catch{}
@@ -44,6 +44,6 @@ export class Policy {
       if(action===Action.Execute&&r[K.Effect]===Effect.Allow&&!r[K.Actions].includes(Action.Execute))continue;
       return r[K.Effect];
     }
-    return action===Action.Execute?Effect.Deny:this.data[K.Default];
+    return action===Action.Execute&&!structured?Effect.Deny:this.data[K.Default];
   }
 }

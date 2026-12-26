@@ -400,10 +400,12 @@ test('force replaces Codex tables and nested env while retaining other servers a
 test('extension sync remembers location, copies runtime identity and rejects runtime overlap', () => {
   const root = Fixture.root(), runtime = path.join(root, 'runtime'), ext = path.join(root, '外置 extension');
   Files.write(path.join(runtime, Install.MANIFEST), JSON.stringify({ key: 'stable', version: '1' }));
-  Runtime.sync(runtime, { 'extension-dir': ext });
+  const settingsFile = path.join(root, 'my-settings.json');
+  Runtime.sync(runtime, { 'extension-dir': ext, settingsFile });
   assert.equal(Cli.extension(runtime, {}), ext);
   Files.write(path.join(runtime, Install.MANIFEST), JSON.stringify({ key: 'stable', version: '2' }));
   Runtime.sync(runtime, { upgrade: true });
+  assert.equal(Files.json(path.join(runtime, Install.EXTENSION_LOCATION)).settingsFile, settingsFile);
   assert.deepEqual(Files.json(path.join(ext, 'manifest.json')), { key: 'stable', version: '2' });
   assert.throws(() => Runtime.location(runtime, { 'extension-dir': root }), /outside runtime/);
   assert.throws(() => Runtime.location(runtime, { 'extension-dir': path.join(runtime, '.local') }), /outside runtime/);
@@ -435,6 +437,22 @@ test('install --upgrade routes an older managed runtime through upgrade', () => 
     assert.equal(calls.length, 1);
     assert.equal(calls[0][0], root);
   } finally { Runtime.upgrade = upgrade; Runtime.check = check; }
+});
+
+test('only refresh legacy MCP launchers that discard the image setting', () => {
+  const root = Fixture.root(), exe = path.join(root, '.local', 'mcp.exe');
+  const run = Runtime.run, calls = [];
+  fs.mkdirSync(path.dirname(exe), {recursive:true});
+  try {
+    Runtime.run=(...args)=>calls.push(args);
+    fs.writeFileSync(exe,Buffer.from('BB_LANGUAGE','utf16le'));
+    Runtime.refreshMcp(root,{language:'en'});
+    assert.equal(calls.length,1);
+    assert.equal(calls[0][1].at(-1),'-RefreshMcp');
+    fs.writeFileSync(exe,Buffer.from('TETHER_MCP_IMAGES','utf16le'));
+    Runtime.refreshMcp(root,{language:'en'});
+    assert.equal(calls.length,1);
+  } finally {Runtime.run=run;}
 });
 
 test('native registration respects opt-out and targets the chosen runtime script', () => {

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Broker } from '../dist/broker.js';
+import { Finder } from '../dist/locator.js';
 import { Effect } from '../dist/protocol.js';
 import { Playwright } from '../dist/preset.js';
 
@@ -33,7 +34,9 @@ class Fixture {
     this.broker.engine.run = async (method, params) => {
       this.calls.push({ via: 'engine', method, selector: params.selector, ref: params.ref, value: params.value });
       if (method === 'locate') return { count: 1, candidates: [{ ref: 'e1' }] };
-      if (method === 'snapshot') return { tree: 'Welcome home', url: 'https://example.test/home' };
+      if (method === 'snapshot') return Finder.snapshot({
+        ariaSnapshot: async () => 'Welcome home', url: () => 'https://example.test/home'
+      }, params);
       if (method === 'click' && params.selector === '#stop') return { sideEffect: 'none', error: 'selector_not_found' };
       return { sideEffect: 'applied', target: { selector: params.selector ?? '#signin' }, strategy: 'selector' };
     };

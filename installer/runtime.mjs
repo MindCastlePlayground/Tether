@@ -131,6 +131,15 @@ export class Runtime {
     Runtime.check(root);
     Runtime.mark(root, { [Mark.READY]: true });
   }
+  static refreshMcp(root, options) {
+    // Old .NET launchers drop MCP-specific environment variables. Refresh
+    // only when the binary predates the current allowlist.
+    const exe = path.join(root, '.local', 'mcp.exe');
+    if (fs.existsSync(exe) && fs.readFileSync(exe).includes(Buffer.from('TETHER_MCP_IMAGES', 'utf16le'))) return;
+    Runtime.step(options, Phase.LAUNCHERS);
+    Runtime.run(Runtime.shell(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      path.join(root, 'scripts', 'launchers.ps1'), '-RefreshMcp'], root, { ...process.env, BB_LANGUAGE: options.language });
+  }
   static upgrade(root, source, options) {
     if (!fs.existsSync(root)) throw new Error(`Runtime not found: ${root}. Run ${Hint.INSTALL} first.`);
     const marker = path.join(root, Install.MARKER);
@@ -172,6 +181,7 @@ export class Runtime {
       Runtime.pip(root);
       // Preserve credentials and enable renewal for eligible existing certificates.
       Runtime.setup(root, { ...options, [InstallOption.NO_CERTIFICATE]: noCertificate });
+      Runtime.refreshMcp(root, options);
       Runtime.step(options, Phase.SYNC);
       Runtime.sync(root, { ...options, [InstallOption.UPGRADE]: true });
     } catch (error) {
@@ -201,7 +211,10 @@ export class Runtime {
     const dest = Runtime.location(root, options);
     const source = path.join(root, 'extension');
     if (path.resolve(dest).toLowerCase() !== path.resolve(source).toLowerCase()) Files.tree(source, dest, Boolean(options[InstallOption.FORCE] || options[InstallOption.UPGRADE]));
-    Files.write(path.join(root, Install.EXTENSION_LOCATION), `${JSON.stringify({ path: dest })}\n`);
+    const location = path.join(root, Install.EXTENSION_LOCATION);
+    const settingsFile = Object.hasOwn(options, 'settingsFile') ? options.settingsFile
+      : fs.existsSync(location) ? Files.json(location).settingsFile : undefined;
+    Files.write(location, `${JSON.stringify({ path: dest, settingsFile })}\n`);
   }
   static extension(source, target, force = false) { Files.tree(source, target, force); }
   static register(root, options) {

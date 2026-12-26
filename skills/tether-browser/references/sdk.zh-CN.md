@@ -53,7 +53,7 @@ class Task {
 
 如果任务失败后释放会话也出错，应在诊断结果中同时保留这两个错误，而不是丢失原始错误。写操作或释放操作超时时，应报告结果不确定；关闭传输会撤销绑定到该连接的访问权，但不能证明先前的网站操作失败。
 
-点击会先激活已授权的目标标签，包括弹窗，再进行指针操作检查。iframe 控件可使用 `frame=iframe#vendor >> input[name=company]`；返回引用保留对应框架的文档作用域，元素被替换后失效。
+直接操作和回放均不主动激活标签页。对会弹出新页的链接，先核对 HTTP(S) 目标地址，再用 `createTab` 在后台打开。iframe 控件可使用 `frame=iframe#vendor >> input[name=company]`；返回引用保留对应框架的文档作用域，元素被替换后失效。
 
 ## 网络流量检查
 
@@ -79,7 +79,7 @@ class Task {
 
 ## Python 客户端
 
-将 `<checkout>/prototype/python` 加入脚本导入路径，或将脚本放在那里。创建客户端前，将 `BB_CLIENT_CONFIG` 设为 `.local/python.json` 的绝对路径。浏览器方法名不会被转换。
+将 `<checkout>/prototype/python` 加入脚本导入路径，或将脚本放在那里。Node 的 `loadConfig()` 和 Python 的 `BridgeClient.from_env()` 都支持用户级配置中的 `clientConfig` 或 `runtime`，可用 `tether config path` 定位。若要为 Python 单独指定身份，将 `BB_CLIENT_CONFIG` 设为 `.local/python.json` 的绝对路径。浏览器方法名不会被转换。
 
 ```python
 from client import BridgeClient

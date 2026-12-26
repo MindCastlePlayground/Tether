@@ -82,7 +82,7 @@ test('stopped broker reports unavailable instead of silent exit', { timeout: 100
 
 test('TLS pin mismatch reports validation failure', { timeout: 10000 }, async t => {
   const { cfg } = await HostProbe.server(t);
-  const probe = new HostProbe({ ...cfg, pin: 'invalid' });
+  const probe = new HostProbe({ ...cfg, pin: 'A'.repeat(43) + '=' });
   t.after(() => probe.close());
   await probe.done(Status.TLS);
 });

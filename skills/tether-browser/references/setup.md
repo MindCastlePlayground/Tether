@@ -19,7 +19,7 @@ The MCP host normally launches `.local/mcp.exe` using an absolute path. For host
 }
 ```
 
-Replace the example path. `BB_LANGUAGE` supports `en` and `zh-CN`; omitted means system locale. The launcher loads `.local/agent.json`. New launchers forward the language variable; older ones must be regenerated as described in `<checkout>/docs/I18N.md` (or `I18N.zh-CN.md`). The MCP server auto-starts Broker when it is not already listening; set `BB_BROKER_AUTOSTART=0` to disable that and manage Broker manually.
+Replace the example path. `BB_LANGUAGE` supports `en` and `zh-CN`; when omitted, MCP uses the global `language` setting or the system locale. Run `tether config path` to locate the user settings. New launchers support `TETHER_CONFIG_FILE` and use `BB_CLIENT_CONFIG` or the configured client path before the installed `.local/agent.json`. New launchers forward the language variable; older ones must be regenerated as described in `<checkout>/docs/I18N.md` (or `I18N.zh-CN.md`). The MCP server auto-starts Broker when it is not already listening; set `BB_BROKER_AUTOSTART=0` to disable that and manage Broker manually.
 
 To start Broker yourself instead, check whether the configured instance already listens (default loopback port 18443). Start only a missing instance, hidden, from the prototype directory:
 

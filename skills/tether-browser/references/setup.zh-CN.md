@@ -19,7 +19,7 @@ MCP 宿主通常通过绝对路径启动 `.local/mcp.exe`。对于接受 `mcpSer
 }
 ```
 
-替换示例路径。`BB_LANGUAGE` 支持 `en` 和 `zh-CN`；省略时使用系统区域设置。启动器会加载 `.local/agent.json`。新启动器会转发语言变量；旧启动器必须按照 `<checkout>/docs/I18N.md`（或 `I18N.zh-CN.md`）中的说明重新生成。Broker 尚未监听时，MCP 服务会自动拉起；设置 `BB_BROKER_AUTOSTART=0` 可关闭自动拉起，改为手动管理 Broker。
+替换示例路径。`BB_LANGUAGE` 支持 `en` 和 `zh-CN`；省略时优先使用全局配置的 `language`，再使用系统区域设置。运行 `tether config path` 可查找用户级配置。新版启动器支持 `TETHER_CONFIG_FILE`，优先使用显式 `BB_CLIENT_CONFIG` 或全局配置中的客户端路径，默认加载安装目录的 `.local/agent.json`。新启动器会转发语言变量；旧启动器必须按照 `<checkout>/docs/I18N.md`（或 `I18N.zh-CN.md`）中的说明重新生成。Broker 尚未监听时，MCP 服务会自动拉起；设置 `BB_BROKER_AUTOSTART=0` 可关闭自动拉起，改为手动管理 Broker。
 
 如需自行启动，检查配置的 Broker 是否已在监听（默认环回端口为 18443）。仅当实例未运行时，从原型目录在隐藏窗口中启动：
 

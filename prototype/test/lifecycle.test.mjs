@@ -28,7 +28,7 @@ class Fixture {
     return {root,port,life,host};
   }
   static async wait(fn){const end=Date.now()+7000;while(Date.now()<end){const v=await fn();if(v)return v;await new Promise(r=>setTimeout(r,25));}throw Error('wait_timeout');}
-  static control(cfg,path,method='GET',headers={}){return new Promise((resolve,reject)=>{const url=new URL(cfg.url);url.protocol='https:';url.pathname=path;const req=request(url,{...Config.tls(cfg),method,headers:{...Config.tls(cfg).headers,...headers}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode));});req.on('error',reject);req.end();});}
+  static control(cfg,path,method='GET',headers={}){return new Promise((resolve,reject)=>{const url=new URL(cfg.url);url.protocol='https:';url.pathname=path;const options=Config.connection(cfg);const req=request(url,{...options,method,headers:{...options.headers,...headers}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode));});req.on('error',reject);req.end();});}
 }
 test('lifecycle reports the policy summary without starting Broker',()=>{
   mkdirSync('work',{recursive:true});

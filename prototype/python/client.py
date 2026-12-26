@@ -26,7 +26,7 @@ class Rpc:
     DIAGNOSE, WAIT, ASSERT, RECORDS, TRACE, PRESET = "diagnose", "wait", "assert", "records", "trace", "preset"
     EXECUTE = "execute"
     BUSINESS = ("uploadStart", "uploadChunk", "uploadFinish", "uploadDrop", "downloadStart", "downloadRead", "downloadDrop", "dialog", "popupCandidates", "adoptPopup")
-    METHODS = frozenset(("requestSession", "approvalStatus", "listTabs", "createTab", "closeTab", "release", HTML, "fill", "click", "navigate", "capabilities", "availableTabs", "snapshot", "locate", NETWORK, DIAGNOSE, WAIT, ASSERT, RECORDS, TRACE, PRESET, EXECUTE) + BUSINESS)
+    METHODS = frozenset(("requestSession", "approvalStatus", "listTabs", "createTab", "closeTab", "release", HTML, "fill", "click", "press", "hover", "navigate", "capabilities", "availableTabs", "snapshot", "locate", NETWORK, DIAGNOSE, WAIT, ASSERT, RECORDS, TRACE, PRESET, EXECUTE) + BUSINESS)
 
 
 class PinnedContext(ssl.SSLContext):
@@ -55,13 +55,45 @@ class BridgeClient:
 
     @classmethod
     def from_env(cls):
-        path = os.environ.get("BB_CLIENT_CONFIG")
-        if not path:
-            raise ClientError("missingConfigPath")
         try:
+            path = os.environ.get("BB_CLIENT_CONFIG") or cls._configured_client()
             return cls(json.loads(Path(path).read_text(encoding="utf-8-sig")))
-        except (OSError, ValueError):
+        except ClientError:
+            raise
+        except (OSError, ValueError, TypeError):
             raise ClientError("invalidConfig") from None
+
+    @classmethod
+    def _configured_client(cls):
+        explicit = os.environ.get("TETHER_CONFIG_FILE")
+        file = Path(explicit) if explicit is not None else cls._default_settings_path()
+        if not file.is_absolute():
+            raise ClientError("invalidConfig")
+        try:
+            settings = json.loads(file.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            raise ClientError("invalidConfig" if explicit is not None else "missingConfigPath") from None
+        if not isinstance(settings, dict):
+            raise ClientError("invalidConfig")
+        for key in ("clientConfig", "runtime"):
+            if key in settings:
+                value = settings[key]
+                if not isinstance(value, str) or not value.strip() or "\0" in value:
+                    raise ClientError("invalidConfig")
+        if "clientConfig" in settings:
+            return file.parent / settings["clientConfig"]
+        if "runtime" in settings:
+            return file.parent / settings["runtime"] / ".local" / "agent.json"
+        raise ClientError("missingConfigPath")
+
+    @staticmethod
+    def _default_settings_path():
+        if os.name == "nt":
+            base = os.environ.get("APPDATA")
+            return Path(base) / "Tether" / "config.json" if base else Path.home() / "AppData" / "Roaming" / "Tether" / "config.json"
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".config"
+        return base / "tether" / "config.json"
 
     def _validate(self):
         try:
@@ -131,6 +163,8 @@ class BridgeClient:
 
     def diagnose(self): return self.call(Rpc.DIAGNOSE, {})
     def html(self, params: dict): return self.call(Rpc.HTML, params)
+    def press(self, params: dict): return self.call("press", params)
+    def hover(self, params: dict): return self.call("hover", params)
     def wait(self, params: dict): return self.call(Rpc.WAIT, params)
     def assert_condition(self, params: dict): return self.call(Rpc.ASSERT, params)
     def records(self, op="list"): return self.call(Rpc.RECORDS, {"op": op})

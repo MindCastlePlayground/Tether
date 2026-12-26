@@ -1,4 +1,4 @@
-import { Method, type Params } from './protocol.js';
+import { Find, Method, type Params } from './protocol.js';
 
 export class Support {
   static readonly Diagnose = 'diagnose';
@@ -43,24 +43,24 @@ export class Conditions {
     do {
       let matched=false;
       if(p.condition==='text'||p.condition==='url'){
-        const result=await read(Method.Snapshot,{sessionId:p.sessionId,pageId:p.pageId});
+        const result=await read(Method.Snapshot,{sessionId:p.sessionId,pageId:p.pageId,
+          [Find.Probe]:p.condition==='text'?p.value:null});
         if(result.error)throw Error(result.error);
-        matched=p.condition==='text'?result.tree.includes(p.value):result.url===p.value;
+        matched=!result.pending && (p.condition==='text'?result.matched===true:result.url===p.value);
       }else if(p.condition==='request'){
         const result=await read('network',{...p,op:'list',url:p.value,limit:100});
         const rows=result.requests;
         if(!Array.isArray(rows))throw Error('invalid_response');
         matched=rows.some((r:Params)=>r.finished===true&&!r.failed);
       }else{
-        const result=await read('locate',{sessionId:p.sessionId,pageId:p.pageId,clientId:p.clientId,selector:p.value});
+        const result=await read('locate',{sessionId:p.sessionId,pageId:p.pageId,selector:p.value,[Find.Probe]:p.condition});
         if(result.error)throw Error(result.error);
-        const rows=result.candidates;
-        if(!Array.isArray(rows))throw Error('invalid_response');
-        matched=p.condition==='visible'?rows.some((r:Params)=>r.visible===true):!result.truncated&&!rows.some((r:Params)=>r.visible===true);
+        if(!result.pending && typeof result.matched!=='boolean')throw Error('invalid_response');
+        matched=result.matched===true;
       }
       if(matched)return {passed:true,condition:p.condition,elapsedMs:Date.now()-start,sideEffect:'none'};
       if(Date.now()-start>=timeout)break;
-      await new Promise(resolve=>setTimeout(resolve,100));
+      await new Promise(resolve=>setTimeout(resolve,Math.min(100,timeout-(Date.now()-start))));
     }while(true);
     return {passed:false,error:'condition_timeout',condition:p.condition,elapsedMs:Date.now()-start,sideEffect:'none'};
   }

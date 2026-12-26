@@ -30,6 +30,8 @@ test('online diagnostics succeeds only for a responsive matching browser',async 
 test('online diagnostics reports missing browser and mismatched version as failures',async t=>{
   assert.equal((await Fixture.probe(t,{browser:'unavailable'})).status,1);
   assert.equal((await Fixture.probe(t,{browser:'responsive',versionMatch:false})).status,1);
+  assert.equal((await Fixture.probe(t,{browser:'responsive',versionMatch:true,buildMatch:false})).status,1);
+  assert.equal((await Fixture.probe(t,{browser:'responsive',versionMatch:true,buildMatch:null})).status,0);
 });
 
 test('online diagnostics identifies authentication failures',async t=>{

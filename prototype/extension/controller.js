@@ -1,6 +1,8 @@
 import { Broker, BrowserAction, CdpMethod, Failure, Limits, NativeStatus, NetworkOp, PolicySummary, PopupMessage, SessionMode, Storage, Wire } from './protocol.js';
 import { Locale, Text } from './i18n.js';
 import { NetworkCapture } from './network.js';
+import { viewportJpeg } from './viewport-image.js';
+import { SettingsBridge } from './settings-bridge.js';
 
 export class ExtensionController {
   constructor(api = globalThis.chrome, clock = () => Date.now(), userAgent = () => globalThis.navigator.userAgent) {
@@ -16,6 +18,7 @@ export class ExtensionController {
     this.lease = new Map();
     this.intentionalDetach = new Set();
     this.childTargets = new Map();
+    this.viewportFrames = new Map();
     this.openers = new Map();
     this.dialogs = new Map();
     this.approving = new Set();
@@ -38,10 +41,12 @@ export class ExtensionController {
     this.reloadTried = null;
     this.locale = new Locale(api);
     this.network = new NetworkCapture(api);
+    this.settings = new SettingsBridge(api.runtime, () => this.port);
   }
 
   start() {
     this.ready = this.load();
+    this.settings.listen();
     this.api.runtime.onConnect.addListener(port => {
       if (port.name !== PopupMessage.Port) return;
       this.popups.add(port);
@@ -178,6 +183,7 @@ export class ExtensionController {
       void Promise.resolve(this.ready).then(() => { if (this.port) this.sendBroker(Broker.ModeAction, true); });
       let reported = false;
       this.port.onMessage.addListener(message => {
+        if (this.settings.receive(message)) return;
         if (message?.type === NativeStatus.Type) {
           if (message.state === NativeStatus.Connected ||
               (message.state === NativeStatus.Error && Object.hasOwn(NativeStatus.Hints, message.code))) {
@@ -192,6 +198,7 @@ export class ExtensionController {
         this.receive(message);
       });
       this.port.onDisconnect.addListener(() => {
+        this.settings.disconnect();
         // Chrome exposes lastError only during this callback; reading it consumes it.
         const error = this.api.runtime.lastError?.message;
         this.wasConnected = false;
@@ -252,8 +259,12 @@ export class ExtensionController {
         tabId: t.id, title: t.title ?? '', url: t.url ?? '', groupId: t.groupId ?? -1
       })) };
     }
-    if (method === Wire.Capabilities) return { version:this.api.runtime.getManifest?.()?.version??'',methods: [Wire.SessionRequest, Wire.ApprovalStatus, Wire.ListTabs,
-      Wire.AvailableTabs, Wire.CreateTab, Wire.CloseTab, Wire.Release, Wire.Navigate, Wire.Network, Wire.Dialog, Wire.PopupCandidates, Wire.AdoptPopup] };
+    if (method === Wire.Capabilities) {
+      const manifest = this.api.runtime.getManifest?.();
+      return { version: manifest?.version ?? '', build: manifest?.version_name ?? null,
+        methods: [Wire.SessionRequest, Wire.ApprovalStatus, Wire.ListTabs, Wire.AvailableTabs, Wire.CreateTab, Wire.CloseTab,
+          Wire.Release, Wire.Navigate, Wire.Network, Wire.Dialog, Wire.PopupCandidates, Wire.AdoptPopup] };
+    }
     if (method === Wire.Heartbeat) {
       this.client(p);
       const expires = this.clock() + Limits.LeaseMs;
@@ -557,7 +568,14 @@ export class ExtensionController {
       this.grant({ clientId: session.clientId, sessionId: session.sessionId, pageId: id });
       this.checkGroup(p, t);
       if (t.url === BrowserAction.NewTab && !p.owned) throw new Error(Failure.Forbidden);
-      tabs.push({ pageId: id, url: t.url ?? '', title: t.title ?? '' });
+      this.safeUrl(t.url, p.owned);
+      let pendingNavigation = false;
+      if (p.owned && t.url === BrowserAction.NewTab) {
+        try { pendingNavigation = /^https?:\/\//i.test(this.safeUrl(t.pendingUrl, false)); } catch { /* No usable pending URL. */ }
+        pendingNavigation ||= Boolean(p.pendingNavigation && t.status === 'loading');
+      }
+      if (t.url !== BrowserAction.NewTab || (t.status !== 'loading' && !pendingNavigation)) p.pendingNavigation = false;
+      tabs.push({ pageId: id, url: t.url ?? '', title: t.title ?? '', ...(pendingNavigation ? { pendingNavigation: true } : {}) });
     }
     return { pages: tabs };
   }
@@ -693,6 +711,7 @@ export class ExtensionController {
   }
 
   async detachPage(page) {
+    this.viewportFrames.get(page.pageId)?.cancel();
     this.network.drop(page.pageId);
     if (!page.attached) return;
     page.attached = false;
@@ -700,6 +719,57 @@ export class ExtensionController {
     this.intentionalDetach.add(page.tabId);
     try { await this.api.debugger.detach({ tabId: page.tabId }); } catch { /* already detached */ }
     finally { setTimeout(() => this.intentionalDetach.delete(page.tabId), 0); }
+  }
+
+  // A background compositor can initially serve a surface from before an
+  // input or scroll. Discard a tiny first sample, then request the viewport.
+  // Neither sampler acknowledges a frame or forwards any general CDP events.
+  async viewportFrame(page, url) {
+    const id = page.pageId;
+    if (this.viewportFrames.has(id)) throw Error(Failure.Busy);
+    const command = (method, params = {}) =>
+      this.api.debugger.sendCommand({ tabId: page.tabId }, method, params);
+    const expires = this.clock() + 5200;
+    const job = { cancel: () => {
+      job.cancelled = true;
+      job.finish?.({ error: Failure.Forbidden });
+    } };
+    this.viewportFrames.set(id, job);
+    const take = async prime => {
+      const remaining = expires - this.clock();
+      if (remaining <= 0) throw Error(Failure.ImageTimeout);
+      if (job.cancelled || !page.attached) throw Error(Failure.Forbidden);
+      let finish;
+      const frame = new Promise(resolve => { finish = resolve; });
+      job.finish = finish;
+      const timer = setTimeout(() => finish({ error: Failure.ImageTimeout }), remaining);
+      try {
+        const options = { format:'jpeg', quality:85, everyNthFrame:1, maxFramesInFlight:1 };
+        if (prime) Object.assign(options, { maxWidth:48, maxHeight:48 });
+        command('Page.startScreencast', options).catch(() => finish({ error: Failure.Failed }));
+        const result = await frame;
+        if (result.error) throw Error(result.error);
+        if (prime) {
+          job.primeId = result.frameId;
+          // Keep the renderer producing frames while the prior invalidation
+          // reaches the compositor. Only an explicit image read pays this cost.
+          await new Promise(resolve => setTimeout(resolve, 64));
+        } else return result.data;
+      } finally {
+        clearTimeout(timer);
+        job.finish = undefined;
+        if (page.attached) await command('Page.stopScreencast');
+      }
+    };
+    try {
+      await take(true);
+      if ((await this.checkPage(page)).url !== url) throw Error(Failure.Forbidden);
+      const data = await take(false);
+      if (job.cancelled) throw Error(Failure.Forbidden);
+      return data;
+    } finally {
+      this.viewportFrames.delete(id);
+    }
   }
 
   async cdp({ page }, p) {
@@ -724,6 +794,13 @@ export class ExtensionController {
     if (!CdpMethod.Allowed.has(p.method) || CdpMethod.Internal.has(p.method)) throw new Error(Failure.Unsupported);
     if (p.method === CdpMethod.NoChildTargets && p.params?.flatten === false) throw new Error(Failure.Unsupported);
     if (p.method === CdpMethod.NoChildTargets) { await this.api.debugger.sendCommand({tabId:page.tabId},p.method,p.params??{}); return {}; }
+    if (p.method === 'Page.captureScreenshot' && p.viewportImage) {
+      if (!p.expectedOrigin) throw new Error(Failure.Invalid);
+      const data = await this.viewportFrame(page, tab.url);
+      const current = await this.checkPage(page);
+      if (!page.attached || current.url !== tab.url) throw new Error(Failure.Forbidden);
+      return { data: await viewportJpeg(data, p.viewportImage, Limits.MaxBytes) };
+    }
     if (p.method === 'Page.navigate') this.safeUrl(p.params?.url, page.owned);
     return this.api.debugger.sendCommand({ tabId: page.tabId }, p.method, p.params ?? {});
   }
@@ -736,12 +813,15 @@ export class ExtensionController {
     this.grant({clientId:session.clientId,sessionId:session.sessionId,pageId:page.pageId});
     this.checkGroup(page, tab);
     this.safeUrl(tab.url, page.owned);
-    await this.api.tabs.update(page.tabId, { url });
+    page.pendingNavigation = tab.url === BrowserAction.NewTab && /^https?:\/\//i.test(url);
+    try { await this.api.tabs.update(page.tabId, { url }); }
+    catch (error) { page.pendingNavigation = false; throw error; }
     this.grant({clientId:session.clientId,sessionId:session.sessionId,pageId:page.pageId});
     const current = await this.api.tabs.get(page.tabId);
     this.grant({clientId:session.clientId,sessionId:session.sessionId,pageId:page.pageId});
     this.checkGroup(page, current);
     this.safeUrl(current.url, page.owned);
+    if (current.url !== BrowserAction.NewTab || current.status !== 'loading') page.pendingNavigation = false;
     page.url = current.url;
     page.title = current.title ?? '';
     return { sideEffect: 'applied', url: current.url };
@@ -771,7 +851,8 @@ export class ExtensionController {
   checkUrl(tabId, url) {
     const page = [...this.pages.values()].find(x => x.tabId === tabId);
     if (!page || page.url === url) return;
-    try { this.safeUrl(url, page.owned); page.url = url; this.publishSessions(); }
+    this.viewportFrames.get(page.pageId)?.cancel();
+    try { this.safeUrl(url, page.owned); page.url = url; if (url !== BrowserAction.NewTab) page.pendingNavigation = false; this.publishSessions(); }
     catch { this.dropTab(tabId); }
   }
 
@@ -786,6 +867,15 @@ export class ExtensionController {
     const p = [...this.pages.values()].find(x => x.tabId === source.tabId && x.attached);
     if (!p) return;
     try{this.grant({clientId:p.clientId,sessionId:p.sessionId,pageId:p.pageId});}catch{return;}
+    // Never forward a frame, including an unsolicited one, on the general CDP channel.
+    if (method === 'Page.screencastFrame' || method === 'Page.screencastVisibilityChanged') {
+      const job = this.viewportFrames.get(p.pageId);
+      if (!childSessionId && method === 'Page.screencastFrame' && typeof params?.data === 'string' &&
+          (job?.primeId === undefined || job.primeId !== params.sessionId)) {
+        job?.finish?.({ data:params.data, frameId:params.sessionId });
+      }
+      return;
+    }
     if(method==='Target.attachedToTarget'){
       const info=params?.targetInfo, sid=params?.sessionId;
       const parents=this.childTargets.get(p.pageId);
@@ -814,6 +904,7 @@ export class ExtensionController {
   dropPage(id, broadcast = true) {
     const p = this.pages.get(id);
     if (!p) return;
+    this.viewportFrames.get(id)?.cancel();
     this.network.drop(id);
     this.childTargets.delete(id);this.dialogs.delete(id);
     this.pages.delete(id);

@@ -784,6 +784,31 @@ test('createTab waits for the initial blank navigation to commit', async () => {
   assert.ok(reads >= 2);
 });
 
+test('owned blank tabs expose only a pending navigation flag', async () => {
+  const api=new FakeChrome(),c=manual(new ExtensionController(api));
+  const pending=await c.dispatch(Wire.SessionRequest,{clientId:clientA,mode:'newGroup'});
+  await c.approve(pending.pendingId);
+  const grant=await c.approvalStatus({clientId:clientA,pendingId:pending.pendingId});
+  const ids={clientId:clientA,sessionId:grant.sessionId,pageId:grant.pages[0].pageId};
+  const page=c.pages.get(ids.pageId),tab=api.tabs.data.get(page.tabId);
+  const listed=async()=>(await c.dispatch(Wire.ListTabs,ids)).pages[0];
+  assert.deepEqual(await listed(),{pageId:ids.pageId,url:'about:blank',title:''});
+  tab.pendingUrl='https://private.test/secret';
+  assert.deepEqual(await listed(),{pageId:ids.pageId,url:'about:blank',title:'',pendingNavigation:true});
+  tab.pendingUrl='file:///secret';
+  assert.equal((await listed()).pendingNavigation,undefined);
+  delete tab.pendingUrl;
+  const update=api.tabs.update;
+  api.tabs.update=async id=>{const current=api.tabs.data.get(id);current.status='loading';return {...current};};
+  await c.dispatch(Wire.Navigate,{...ids,seq:1,url:'https://safe.test/start'});
+  assert.equal((await listed()).pendingNavigation,true);
+  tab.status='complete';
+  assert.equal((await listed()).pendingNavigation,undefined);
+  api.tabs.update=update;
+  await assert.rejects(c.dispatch(Wire.Attach,ids),/not_authorized/);
+  assert.equal(api.debugger.calls.some(call=>call[0]==='attach'),false);
+});
+
 test('native disconnect revokes every grant and lease expiry revokes a client', async () => {
   const { api, c, approved } = await approvedExisting();
   const ids = { clientId: clientA, sessionId: approved.sessionId, pageId: approved.pages[0].pageId };
@@ -946,4 +971,115 @@ test('newGroup approval waits for its initial blank navigation to commit', async
   assert.equal(grant.status, 'approved');
   assert.ok(grant.sessionId);
   assert.ok(reads >= 2);
+});
+
+test('only the top-level options page can request settings and receive its own native reply', async t => {
+  const api = new FakeChrome();
+  api.runtime.id = 'unit';
+  api.runtime.onMessage = new Event();
+  const service = new ExtensionController(api);
+  service.start();
+  t.after(() => service.stop());
+  await service.ready;
+  const [handle] = api.runtime.onMessage.listeners;
+  const page = {id:'unit',url:api.runtime.getURL('options.html#paths'),frameId:0};
+  const msg = {type:'settings.request',action:'save',values:{language:'zh-CN'},file:'/other'};
+  const replies = [];
+  const reply = value => replies.push(value);
+  for (const sender of [{...page,id:'other'},{...page,frameId:1},{...page,url:api.runtime.getURL('popup.html')},
+    {...page,url:'https://example.test/options.html'}]) {
+    assert.equal(handle(msg,sender,reply),false);
+  }
+  assert.equal(api.native.messages.some(m=>m.type===msg.type),false);
+  assert.equal(handle(msg,page,reply),true);
+  const forwarded = api.native.messages.at(-1);
+  assert.equal(forwarded.file,undefined);
+  assert.deepEqual(forwarded.values,msg.values);
+  api.native.onMessage.fire({type:'settings.result',id:'wrong',values:{}});
+  assert.equal(replies.length,0);
+  api.native.onMessage.fire({type:'settings.result',id:forwarded.id,values:msg.values});
+  assert.equal(replies.length,1);
+  assert.deepEqual(replies[0].values,msg.values);
+  handle({...msg,action:'read'},page,reply);
+  service.settings.disconnect();
+  assert.equal(replies[1].error,'unavailable');
+});
+
+test('capabilities expose the loaded release and build without the manifest key',async()=>{
+  const api = new FakeChrome();
+  const c = new ExtensionController(api);
+  api.runtime.getManifest=()=>({ version:'1.2.0', version_name:'1.2.0 (20261223T120000)', key:'fixture' });
+  const cap=await c.dispatch(Wire.Capabilities,{clientId:clientA});
+  assert.equal(cap.version,'1.2.0');
+  assert.equal(cap.build,'1.2.0 (20261223T120000)');
+  assert.equal(cap.key,undefined);
+  api.runtime.getManifest=()=>({version:'1.2.0'});
+  assert.equal((await c.dispatch(Wire.Capabilities,{clientId:clientA})).build,null);
+});
+
+test('viewport captures are bound to the approved tab and revoked before encoding on navigation', async () => {
+  const {api,c,approved}=await approvedExisting();
+  const ids={ clientId:clientA, sessionId:approved.sessionId, pageId:approved.pages[0].pageId };
+  await c.dispatch(Wire.Attach,ids);
+  const args={ ...ids,method:'Page.captureScreenshot',expectedOrigin:'https://example.test',
+    viewportImage:{width:200,height:100,sourceWidth:400,sourceHeight:200,left:0},
+    params:{fromSurface:false,captureBeyondViewport:true} };
+  let calls=0;
+  api.debugger.sendCommand=async (target,method,params)=>{
+    assert.deepEqual(target,{tabId:1});
+    if (method==='Page.stopScreencast') return {};
+    assert.equal(method,'Page.startScreencast');
+    assert.deepEqual(params,{format:'jpeg',quality:85,everyNthFrame:1,maxFramesInFlight:1,maxWidth:48,maxHeight:48});
+    calls++;
+    api.tabs.data.set(1,{...api.tabs.data.get(1),url:'https://changed.test/hidden'});
+    c.event(target,'Page.screencastFrame',{data:'discarded'});
+    return {};
+  };
+  await assert.rejects(c.dispatch(Wire.Cdp,{...args,expectedOrigin:'https://changed.test'}),/not_authorized/);
+  await assert.rejects(c.dispatch(Wire.Cdp,{...args,expectedOrigin:undefined}),/invalid_request/);
+  assert.equal(calls,0);
+  await assert.rejects(c.dispatch(Wire.Cdp,args),/not_authorized/);
+  assert.equal(calls,1);
+  assert.deepEqual(api.windows.focused,[]);
+});
+
+test('viewport sampling drops old surfaces, stays private and releases on failure', async t => {
+  const {api,c,approved}=await approvedExisting();
+  const ids={clientId:clientA,sessionId:approved.sessionId,pageId:approved.pages[0].pageId};
+  await c.dispatch(Wire.Attach,ids);
+  const page=c.pages.get(ids.pageId), target={tabId:1};
+  const sent=[];
+  c.reply=event=>sent.push(event);
+  const url=api.tabs.data.get(1).url;
+  const send=api.debugger.sendCommand;
+  api.debugger.sendCommand=async (target,method,params)=>{
+    if (method==='Page.startScreencast' && !params.maxWidth) {
+      c.event({tabId:2},'Page.screencastFrame',{data:'different-tab'});
+      c.event(target,'Page.screencastFrame',{data:'different-frame'},'child');
+      c.event(target,'Page.screencastFrame',{data:'late-first-surface',sessionId:1});
+      c.event(target,'Page.screencastFrame',{data:'current',sessionId:2});
+      c.event(target,'Page.screencastFrame',{data:'ignored'});
+    }
+    return send(target,method,params);
+  };
+  const frame=c.viewportFrame(page,url);
+  await assert.rejects(c.viewportFrame(page,url),/debugger_busy/);
+  c.event(target,'Page.screencastFrame',{data:'stale',sessionId:1});
+  assert.equal(await frame,'current');
+  c.event(target,'Page.screencastFrame',{data:'too-late'});
+  assert.deepEqual(sent,[]);
+  assert.equal(c.viewportFrames.size,0);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const expired=c.viewportFrame(page,url);
+  t.mock.timers.tick(5300);
+  await assert.rejects(expired,/image_timeout/);
+  assert.equal(c.viewportFrames.size,0);
+  const moved=c.viewportFrame(page,url);
+  c.checkUrl(1,'https://example.test/moved');
+  await assert.rejects(moved,/not_authorized/);
+  const calls=api.debugger.calls.map(a=>a[0]);
+  assert.equal(calls.filter(s=>s==='Page.startScreencast').length,4);
+  assert.equal(calls.filter(s=>s==='Page.stopScreencast').length,4);
+  assert.equal(calls.includes('Page.screencastFrameAck'),false);
+  assert.equal(c.viewportFrames.size,0);
 });

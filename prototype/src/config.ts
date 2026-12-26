@@ -3,7 +3,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { checkServerIdentity } from 'node:tls';
 import { connect, isIP } from 'node:net';
 import { dirname, join } from 'node:path';
-import { RuntimeFile as F } from './protocol.js';
+import { BrokerControl as C, RuntimeFile as F } from './protocol.js';
 export class Config {
   static readonly Loopback = '127.0.0.1';
   static readonly LocalTransport = 'loopback';
@@ -14,6 +14,15 @@ export class Config {
   static extension(file: string): string {
     const root = dirname(dirname(file));
     try { return Config.load(join(root, F.Location)).path ?? join(root, F.Folder); } catch { return join(root, F.Folder); }
+  }
+  /** Read only public release identifiers from the installed extension directory. */
+  static extensionRelease(file?: string): { version?: string; build?: string } {
+    if (!file) return {};
+    try {
+      const m = Config.load(join(Config.extension(file), C.Manifest));
+      const identifier = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 128 ? v : undefined;
+      return { version: identifier(m.version), build: identifier(m.version_name) };
+    } catch { return {}; }
   }
   static hash(value: string): string { return createHash('sha256').update(value).digest('hex'); }
   static privateIP(ip:string): boolean {

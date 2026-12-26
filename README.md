@@ -16,10 +16,11 @@ The extension popup supports English and Simplified Chinese through Chrome local
 
 ## Features
 
-- Run a Playwright sequence or page JavaScript on an authorized tab with `execute`. [Enable and use execute](skills/tether-browser/SKILL.md#execute-scripts).
+- [Build reusable Playwright scripts](skills/tether-browser/references/playwright.md) with the existing Tether tools. Compact snapshots, automatic click and fill recording, batches, task recovery and authorized replay are built in. Set `BB_MCP_PROFILE=compact` to expose only 18 tools for short contexts.
+- Run a Playwright sequence or page JavaScript on an authorized tab with `execute`. [Enable and use execute](skills/tether-browser/references/browser.md#execute-scripts).
 - [Messenger test sandbox](sandbox/README.md): autonomous extension testing through eight MCP tools, with container shell, Playwright, screenshots and unrestricted CDP inside a dedicated browser.
 - Network inspection (`network`): capture requests on an authorized page, inspect headers, payloads, response status and bodies, with URL/type filters and pagination. `op: "http"` returns the captured requests and responses as `.http` text.
-- Support tools (`diagnose`, `wait`, `assert`, `records`) report runtime state, wait for page conditions, and export up to 200 identity-isolated in-memory metadata records. `trace` keeps navigate, click, fill, wait and assert entries, including filled values. `preset` saves steps, exports a Playwright script, and runs a saved preset on an authorized page.
+- Support tools (`diagnose`, `wait`, `assert`, `records`) report runtime state, wait for page conditions, and export up to 200 identity-isolated in-memory metadata records. `trace` resumes tasks. `preset` exports parameterized scripts or replays them by taskId. Legacy hand-written presets retain literal values.
 - Page-scoped business tools handle file-input uploads, same-origin GET downloads, JavaScript dialogs, and explicitly selected popups. Uploads cap at 16 MiB per file; downloads cap at 16 MiB and do not capture arbitrary browser downloads.
 - Node.js and Python clients, plus a stdio MCP server.
 - Create a task tab group (`newGroup`) or attach to one explicitly selected existing HTTP(S) tab (`attachExisting`).
@@ -46,8 +47,35 @@ Fresh Windows installation requires Node.js 22+ and Python 3.10+. After the inst
 npm install --package-lock=false
 node bin/tether.mjs install
 ```
-Versions follow `a.b.c`: major features or incompatible changes increment `a`, compatible features increment `b`, and fixes increment `c`. Major releases update all companion components and documentation. See the [3.6.0 release notes](docs/RELEASE-v3.6.0.md).
+Tether uses three numeric version components. See the [release conventions](docs/DEVELOPMENT.md) for the rules and synchronization commands, and the [3.7.0 release notes](docs/RELEASE-v3.7.0.md) for this update.
 The installer auto-detects supported agent hosts, and a single command prepares the runtime, configures them, and opens the extension manager page and folder. The installer itself does not start Broker; once loaded, the extension manages it in default `auto` mode and probes every 30 seconds. MCP and Native Host can start Broker for the same runtime. Shared runtime mode `off` prevents MCP from starting it again. The default policy allows ordinary requests; `execute` requires an explicit rule, and `tether policy` adds fine-grained allow/deny/ask rules when wanted. Keep generated runtime credentials and private keys on this machine.
+
+## User-wide settings
+
+Open **Tether → Global settings** in the browser toolbar to change tools, snapshot size, MCP language, startup behavior and paths. The page shows the active file path and includes a copy button. The first save creates the file. Select **Save changes** or press `Ctrl+S` (`⌘S` on macOS), then reconnect MCP to apply the changes. Startup preferences leave running services alone.
+
+The options page uses the local Native Host and works while Broker is stopped. If another editor changes the file, Tether keeps your draft and offers to reload the file. For older installations, update the runtime and reload the extension first.
+
+Agents and projects under the same user account can share one file. Run `tether config path` to locate it and `tether config init` to create it without overwriting an existing file. From a checkout, replace `tether` with `node bin/tether.mjs`.
+
+- Windows uses `%APPDATA%\Tether\config.json`.
+- Linux and macOS use `~/.config/tether/config.json` or `tether/config.json` under an absolute `XDG_CONFIG_HOME`.
+- Set `TETHER_CONFIG_FILE` to an absolute path to choose another file. The CLI accepts `--config PATH` for a single command. Installation passes the selected custom path to the chosen agents and extension. The extension gives priority to the Native Host environment. Overrides in a single agent only affect that agent.
+
+For short contexts, merge these fields into the file and reconnect MCP.
+
+```json
+{
+  "mcpProfile": "compact",
+  "snapshotMaxChars": 1200,
+  "language": "zh-CN",
+  "scriptsDir": "./scripts"
+}
+```
+
+`mcpProfile` defaults to `full`. `snapshotMaxChars` defaults to 1600 and accepts 1 through 30000. Exports go under `scriptsDir/<client-config-name>/`. Optional `browser` selects `chrome` or `edge`. The booleans `browserWake` and `brokerAutostart` control automatic startup by MCP. Explicit MCP environment variables take precedence.
+
+Use `runtime` for an existing runtime directory, or set it with `tether config init --runtime PATH`. CLI flags `--runtime` and `--home` take precedence. MCP and the SDKs look for `BB_CLIENT_CONFIG`, then `clientConfig`, then `<runtime>/.local/agent.json`. Relative paths in the file resolve against its directory. The runtime still owns credentials, keys and policy. Older Windows launchers can pin the client path or filter environment variables. See [connection setup](skills/tether-browser/references/setup.md) to update them.
 
 ## First browser task
 
@@ -100,7 +128,7 @@ The folded tether mark connects a navy stem with a teal loop. [Brand assets](ass
 - [Verification summary](prototype/VERIFICATION.md) / [验收摘要](prototype/VERIFICATION.zh-CN.md).
 
 - [Development and releases](docs/DEVELOPMENT.md) — `dev` integration and `main` release workflow.
-- [Tether 3.6.0 release notes](docs/RELEASE-v3.6.0.md) / [简体中文](docs/RELEASE-v3.6.0.zh-CN.md).
+- [Tether 3.7.0 release notes](docs/RELEASE-v3.7.0.md) / [简体中文](docs/RELEASE-v3.7.0.zh-CN.md).
 
 ## Agent skill
 

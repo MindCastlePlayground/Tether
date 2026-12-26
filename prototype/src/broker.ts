@@ -11,6 +11,10 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { Config } from './config.js';
 import { Engine } from './engine.js';
 import { ExecuteSpec } from './execute.js';
+import { Portable } from './portable.js';
+import { SessionTasks } from './session-tasks.js';
+import { Settings } from './settings.mjs';
+import { TaskStore } from './task-store.js';
 import { Support, Journal, Conditions } from './support.js';
 import { Trace, Presets } from './preset.js';
 import { BusinessApi } from './business-api.js';
@@ -24,6 +28,17 @@ export class Broker {
   private journal=new Journal();
   private trace=new Trace();
   private presets=new Presets();
+  private recorders = new Map<string, SessionTasks>();
+  private tasks(clientId: string): SessionTasks {
+    const identity = Broker.identity(clientId);
+    let tasks = this.recorders.get(identity);
+    if (!tasks) {
+      const root = this.file ? join(dirname(this.file), 'tasks', Config.hash(identity).slice(0, 24)) : undefined;
+      tasks = new SessionTasks(new TaskStore(root));
+      this.recorders.set(identity, tasks);
+    }
+    return tasks;
+  }
   private host?:WebSocket; private clients=new Map<string,WebSocket>();
   private pending=new Map<string,Pending>();private ledger=new Map<string,Ledger>();
   private engine=new Engine((m,p)=>this.forward(m,p),(p,url)=>this.policy.check(Broker.identity(p.clientId),Action.Observe,url)!==Effect.Deny);
@@ -127,7 +142,7 @@ export class Broker {
     ws.on('close',()=>{
       this.sockets.delete(ws);
       if(identity===Wire.Host){this.host=undefined;this.engine.drop();for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(Error('host_disconnected'));}this.pending.clear();for(const c of this.clients.values())c.close(1011);}
-      else{this.clients.delete(identity);this.engine.drop(identity);void this.forward(Method.Lost,{clientId:identity}).catch(()=>{});for(const key of this.ledger.keys())if(key.startsWith(identity+'/'))this.ledger.delete(key);}
+      else{this.clients.delete(identity);this.tasks(identity).drop(identity);this.engine.drop(identity);void this.forward(Method.Lost,{clientId:identity}).catch(()=>{});for(const key of this.ledger.keys())if(key.startsWith(identity+'/'))this.ledger.delete(key);}
     });
   }
   private instance(identity:string):string{let id:string;do id=identity+Wire.Instance+randomUUID().slice(0,8);while(this.clients.has(id));return id;}
@@ -144,7 +159,11 @@ export class Broker {
     if(!this.host||this.host.readyState!==WebSocket.OPEN)return Promise.reject(Error('host_unavailable'));
     if(this.pending.size>=128)return Promise.reject(Error('queue_full'));
     const id=randomUUID();return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{this.pending.delete(id);reject(Error('outcome_unknown'));},Limit.Wait);
+      const image = method === Method.CDP && params.method === 'Page.captureScreenshot';
+      const timer=setTimeout(()=>{
+        this.pending.delete(id);
+        reject(Error(image ? 'image_timeout' : 'outcome_unknown'));
+      },image ? Limit.ImageWait : Limit.Wait);
       this.pending.set(id,{resolve,reject,timer});
       try{this.send(this.host!,{jsonrpc:Wire.Version,id,method,params});}
       catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}
@@ -152,26 +171,75 @@ export class Broker {
   }
   async handle(clientId:string,msg:RPC):Promise<any>{
     const start=Date.now();
-    try{const result=await this.dispatch(clientId,msg);this.journal.add(Broker.identity(clientId),msg.method??'invalid',start,result);this.trace.note(Broker.identity(clientId),msg.method??'',msg.params??{},result);return result;}
-    catch(e){const message=(e as Error).message;this.journal.add(Broker.identity(clientId),msg.method??'invalid',start,undefined,message);this.trace.note(Broker.identity(clientId),msg.method??'',msg.params??{},undefined,message);throw e;}
+    const who = Broker.identity(clientId);
+    const params = msg.params ?? {};
+    const log = msg.method === Method.Fill && this.tasks(clientId).tracked({ ...params, clientId })
+      ? { ...params, value: undefined } : params;
+    try {
+      const result = await this.dispatch(clientId,msg);
+      this.journal.add(who, msg.method ?? 'invalid', start, result);
+      this.trace.note(who, msg.method ?? '', log, result);
+      if (result?.timing && params.timing === true && msg.method && Find.Interactions.has(msg.method))
+        return { ...result, timing: { ...result.timing, brokerMs: Date.now() - start } };
+      return result;
+    } catch (e) {
+      const message = (e as Error).message;
+      this.journal.add(who, msg.method ?? 'invalid', start, undefined, message);
+      this.trace.note(who, msg.method ?? '', log, undefined, message);
+      throw e;
+    }
   }
   private async dispatch(clientId:string,msg:RPC):Promise<any>{
     if(msg.jsonrpc!==Wire.Version||msg.id===undefined||!msg.method||!(PUBLIC.has(msg.method)||Support.Methods.includes(msg.method))||!msg.params||typeof msg.params!=='object'||Array.isArray(msg.params)||Object.hasOwn(msg.params,'clientId'))throw Error('invalid_request');
     if(msg.method===Support.Records)return this.journal.read(Broker.identity(clientId),msg.params.op??'list');
+    if (msg.method === Support.Trace && ['tasks', 'resume', 'discard'].includes(msg.params.op)) {
+      const p = msg.params;
+      const url = p.sessionId && p.pageId ? await this.pageUrl({ ...p, clientId }) : undefined;
+      return this.tasks(clientId).resume(clientId, p, session => (this.ledger.get(clientId + '/' + session)?.high ?? 0) + 1, url);
+    }
     if(msg.method===Support.Trace)return this.trace.read(Broker.identity(clientId),msg.params);
+    if (msg.method === Support.Preset && msg.params.taskId !== undefined) {
+      if (msg.params.id !== undefined || msg.params.steps !== undefined) throw Error('invalid_params');
+      const value = this.tasks(clientId).preset(msg.params);
+      if (msg.params.op !== 'run') return value;
+      return this.dispatch(clientId, { ...msg, method: Method.Execute, params: value });
+    }
     if(msg.method===Support.Preset)return this.presets.execute(Broker.identity(clientId),msg.params,(method,params)=>this.handle(clientId,{jsonrpc:Wire.Version,id:msg.id,method,params}));
     if(msg.method===Support.Diagnose){
       let browser;let code;try{browser=await this.forward(Method.Capabilities,{clientId});}catch(e){code=(e as Error).message;}
       const versionMatch=browser?.version?browser.version===Brand.Version:null;
-      return {version:Brand.Version,extensionVersion:browser?.version??null,versionMatch,broker:'connected',nativeHost:this.host?'connected':'disconnected',browser:browser?'responsive':'unavailable',code,policy:this.policy.summary(),hint:versionMatch===false?'Update the runtime and reload the matching extension.':browser?'ready':'Load the matching extension and inspect Native Messaging status in its popup.'};
+      const installedBuild = Config.extensionRelease(this.file).build ?? null;
+      const extensionBuild = typeof browser?.build === 'string' && browser.build ? browser.build : null;
+      const buildMatch = installedBuild && extensionBuild ? installedBuild === extensionBuild : null;
+      const hint = versionMatch === false ? 'Update the runtime and reload the matching extension.'
+        : buildMatch === false ? 'The loaded extension has a different build. Finish active sessions so it can reload.'
+        : browser ? 'ready' : 'Load the matching extension and inspect Native Messaging status in its popup.';
+      return { version: Brand.Version, extensionVersion: browser?.version ?? null, versionMatch, installedBuild, extensionBuild,
+        buildMatch, broker:'connected', nativeHost:this.host?'connected':'disconnected', browser:browser?'responsive':'unavailable',
+        code, policy:this.policy.summary(), hint };
     }
-    if(msg.method===Support.Wait||msg.method===Support.Assert)return Conditions.run({...msg.params,clientId},(method,p)=>this.dispatch(clientId,{jsonrpc:Wire.Version,id:msg.id,method,params:Object.fromEntries(Object.entries(p).filter(([k])=>k!=='clientId'))}));
-    if(msg.method===Method.Capabilities)return {prototype:'M0',version:Brand.Version,browserConnected:!!this.host,engine:'playwright-core-1.64.0',available:[...PUBLIC,...Support.Methods],locators:['ref','selector','role','text','xpath-text-rewrite','actionable-ancestor'],unsupported:['rawCDP'],policy:this.policy.summary()};
+    if(msg.method===Support.Wait||msg.method===Support.Assert) {
+      let url: string | undefined;
+      const result = await Conditions.run({...msg.params,clientId}, async (method,p) => {
+        const {clientId: _, ...params} = p;
+        const read = await this.dispatch(clientId,{jsonrpc:Wire.Version,id:msg.id,method,params});
+        url = read.url;
+        return read;
+      });
+      return this.tasks(clientId).condition({ ...msg.params, clientId }, result, url);
+    }
+    if(msg.method===Method.Capabilities)return {prototype:'M0',version:Brand.Version,browserConnected:!!this.host,engine:'playwright-core-1.64.0',snapshotViews:['text','layout','vision'],available:[...PUBLIC,...Support.Methods],locators:['ref','selector','role','text','xpath-text-rewrite','actionable-ancestor'],unsupported:['rawCDP'],policy:this.policy.summary()};
     if(BusinessApi.Names.includes(msg.method))BusinessApi.valid(msg.method,msg.params);
     const params:Params={...msg.params,clientId};
-    if(msg.method===Method.Execute)ExecuteSpec.validate(params);
+    if (msg.method === Method.Request) SessionTasks.notes(params);
+    const batch = msg.method === Method.Execute && (params.steps !== undefined || params.continue !== undefined);
+    if (batch) {
+      const parsed = Portable.Batch.safeParse(msg.params);
+      if (!parsed.success) throw Error('invalid_params');
+      Object.assign(params, parsed.data);
+    } else if (msg.method === Method.Execute) ExecuteSpec.validate(params);
     const who=Broker.identity(clientId);this.policy.check(who,null,null);
-    const action=msg.method===Method.Request?Action.Session:Find.Reads.has(msg.method)||msg.method===Method.Network?Action.Observe:Object.values(Action).find(a=>a===msg.method)??null;
+    const action=batch?null:msg.method===Method.Request?Action.Session:Find.Engine.has(msg.method)?Find.permission(msg.method):msg.method===Method.Network?Action.Observe:Object.values(Action).find(a=>a===msg.method)??null;
     let origin:string|null=null;let pages:Params[]|undefined;
     if(action===Action.Navigate||action===Action.Create||(action===Action.Session&&params.mode===PolicyKey.New))origin=params.url??null;
     else if([Action.Observe,Action.Fill,Action.Click,Action.Close,Action.Execute].includes(action as Action)||(action===Action.Session&&params.mode===PolicyKey.Attach)){
@@ -180,6 +248,20 @@ export class Broker {
         pages=Array.isArray(tabs)?tabs:(tabs?.pages??tabs?.tabs??[]);
         origin=pages?.find(v=>action===Action.Session?v.tabId===params.tabId:v.pageId===params.pageId)?.url??null;
       }catch{}
+    }
+    // Condition probes own their polling budget. A direct read waits only
+    // for a navigation already in progress. Never attach to the blank page.
+    if(origin==='about:blank' && Object.hasOwn(params,Find.Probe))return {pending:true};
+    if(origin==='about:blank' && Find.Reads.has(msg.method) && params.pageId){
+      const page=pages?.find(v=>v.pageId===params.pageId);
+      if(!page?.pendingNavigation)throw Error('page_not_ready');
+      await this.pageUrl(params,true);
+      // Resolve authority again after the navigation. A pending URL never grants access.
+      const tabs=await this.forward(Method.Tabs,{clientId,sessionId:params.sessionId});
+      pages=Array.isArray(tabs)?tabs:(tabs?.pages??tabs?.tabs??[]);
+      const current=pages?.find(v=>v.pageId===params.pageId);
+      if(!current || !/^https?:\/\//i.test(current.url??''))throw Error('page_not_ready');
+      origin=current.url;
     }
     const effect=this.policy.check(who,action,origin);
     if(effect===Effect.Deny)throw Error(PolicyKey.Denied);
@@ -191,7 +273,7 @@ export class Broker {
     if(!this.host||this.host.readyState!==WebSocket.OPEN)throw Error('host_unavailable');
     const key=`${clientId}/${params.sessionId}`;let l=this.ledger.get(key);
     if(!l){l={high:0,records:new Map(),tail:Promise.resolve()};this.ledger.set(key,l);}
-    const body=JSON.stringify([msg.method,Object.entries(msg.params).sort(([a],[b])=>a.localeCompare(b))]);
+    const body=Config.hash(JSON.stringify([msg.method,Object.entries(msg.params).sort(([a],[b])=>a.localeCompare(b))]));
     const old=l.records.get(params.seq);
     if(old){if(Date.now()-old.at>300000)throw Error('request_expired');if(old.body!==body)throw Error('request_conflict');return old.result;}
     if(params.seq<=l.high)throw Error('request_expired');
@@ -204,7 +286,39 @@ export class Broker {
     const result=(dialog?Promise.resolve():l.tail.catch(()=>{})).then(()=>{if(!this.clients.has(clientId))throw Error('client_disconnected');return this.run(msg.method!,params);});
     l.tail=dialog?Promise.allSettled([l.tail,result]).then(()=>{}):result;l.records.set(params.seq,{body,result,at:Date.now()});return result;
   }
+  private async pageUrl(p: Params, pendingNavigationOnly = false): Promise<string> {
+    const end = Date.now() + 3000;
+    for (;;) {
+      const tabs = await this.forward(Method.Tabs, { clientId: p.clientId, sessionId: p.sessionId });
+      const page = (Array.isArray(tabs) ? tabs : tabs.pages ?? []).find((v: Params) => v.pageId === p.pageId);
+      if (!page) throw Error('page_forbidden');
+      if (page.url && page.url !== 'about:blank' && (!pendingNavigationOnly || /^https?:\/\//i.test(page.url))) return page.url;
+      if (pendingNavigationOnly && !page.pendingNavigation) throw Error('page_not_ready');
+      if (Date.now() >= end) throw Error('page_not_ready');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+
+  private async batch(p: Params): Promise<Params> {
+    const current = await this.pageUrl(p);
+    const origin = new URL(current).origin;
+    if (!/^https?:\/\//.test(origin) || (p.origin && p.origin !== origin)) throw Error('task_origin_changed');
+    return this.tasks(p.clientId).execute(p, origin, async (step, value) => {
+      const check = (url: string) => {
+        if (!this.clients.has(p.clientId)) throw Error('client_disconnected');
+        if (!/^https?:\/\//i.test(url) || new URL(url).origin !== origin) throw Error('task_origin_changed');
+        if (this.policy.check(Broker.identity(p.clientId), Action.Execute, url, true) === Effect.Deny ||
+            this.policy.check(Broker.identity(p.clientId), Portable.action(step), url) !== Effect.Allow ||
+            (step.op === 'press' && this.policy.check(Broker.identity(p.clientId), Action.Fill, url) !== Effect.Allow))
+          throw Error(PolicyKey.Denied);
+      };
+      check(await this.pageUrl(p));
+      return this.engine.step({ ...p, origin, step, value }, check);
+    });
+  }
+
   private async run(method:string,p:Params,known?:Params[]):Promise<any>{
+    if (method === Method.Execute && (p.steps || p.continue)) return this.batch(p);
     if(method===Method.Execute){
       const check=(url:string,actions:Action[]=[]):void=>{
         if(!this.clients.has(p.clientId))throw Error('client_disconnected');
@@ -217,14 +331,17 @@ export class Broker {
       const page=pages.find(tab=>tab.pageId===p.pageId);
       if(!page)throw Error('page_forbidden');
       check(page.url??'');
-      return this.engine.script(p,check);
+      const tasks = this.tasks(p.clientId);
+      tasks.begin(p, method, page.url);
+      const result = await this.engine.script(p,check);
+      return tasks.finish(p, result.error ? result : { ...result, sideEffect: 'applied' }, result);
     }
     if(method===BusinessApi.PopupCandidates||method===BusinessApi.AdoptPopup){
       const candidates=await this.forward(BusinessApi.PopupCandidates,{clientId:p.clientId,sessionId:p.sessionId});
       const tabs=(candidates.tabs??[]).filter((tab:Params)=>this.policy.check(Broker.identity(p.clientId),Action.Create,tab.url??null)!==Effect.Deny);
       if(method===BusinessApi.PopupCandidates)return {tabs};
       if(!tabs.some((tab:Params)=>tab.tabId===p.tabId&&tab.openerPageId===p.openerPageId))throw Error(PolicyKey.Denied);
-      return this.forward(method,p);
+      return this.tasks(p.clientId).newPage(p, await this.forward(method,p));
     }
     if(BusinessApi.Names.includes(method)){
       const tabs=await this.forward(Method.Tabs,{clientId:p.clientId,sessionId:p.sessionId});
@@ -252,19 +369,53 @@ export class Broker {
       let pages:Params[]=known??[];
       if(!known||WRITES.has(method)){const tabs=await this.forward(Method.Tabs,{clientId:p.clientId,sessionId:p.sessionId});pages=Array.isArray(tabs)?tabs:(tabs.pages??tabs.tabs??[]);}
       const page=pages.find((v:Params)=>v.pageId===p.pageId);if(!page)throw Error('page_forbidden');
-      if(this.policy.check(Broker.identity(p.clientId),Find.Reads.has(method)?Action.Observe:method as Action,page.url??null)===Effect.Deny)throw Error(PolicyKey.Denied);
+      const identity = Broker.identity(p.clientId);
+      if (this.policy.check(identity, Find.permission(method), page.url ?? null) !== Effect.Allow ||
+          (method === Method.Press && this.policy.check(identity, Action.Fill, page.url ?? null) !== Effect.Allow))
+        throw Error(PolicyKey.Denied);
       Broker.validate(method,p);
-      if(method===Method.Html){
+      const viewport = method === Method.Snapshot && (p.view === 'layout' || p.view === 'vision');
+      if(method===Method.Html || viewport){
+        if (viewport) p.origin = new URL(page.url).origin;
         const result=await this.engine.run(method,p);
         const current=await this.forward(Method.Tabs,{clientId:p.clientId,sessionId:p.sessionId});
         const active=(Array.isArray(current)?current:current.pages??[]).find((v:Params)=>v.pageId===p.pageId);
-        if(!active)throw Error('page_forbidden');
-        if(this.policy.check(Broker.identity(p.clientId),Action.Observe,active.url??null)===Effect.Deny)throw Error(PolicyKey.Denied);
+        if(!active || (viewport && (active.url !== page.url || new URL(active.url).origin !== p.origin))) throw Error('page_forbidden');
+        if(this.policy.check(identity,Action.Observe,active.url??null)!==Effect.Allow)throw Error(PolicyKey.Denied);
         return result;
       }
-      try{return await this.engine.run(method,p);}catch(error){if(error instanceof Error&&error.message===Limit.Payload)throw error;if(!WRITES.has(method))throw Error('engine_failed');return {sideEffect:'possible',error:'outcome_unknown'};}
+      let recording = false;
+      const tasks = this.tasks(p.clientId);
+      let result: Params;
+      try {
+        result = await this.engine.run(method, p, (target, url) => {
+          tasks.begin(p, method, url, target);
+          recording = true;
+        });
+      } catch (error) {
+        const code = (error as Error).message;
+        if (code?.startsWith('task_') || code === Limit.Payload) throw error;
+        if (!WRITES.has(method)) throw Error('engine_failed');
+        result = {sideEffect:'possible',error:'outcome_unknown'};
+      }
+      if (!recording) return result;
+      const start = result.timing ? performance.now() : 0;
+      const completed = tasks.finish(p, result);
+      if (result.timing) result.timing.stages.commit = { ms: Math.round((performance.now() - start) * 10) / 10, commands: 0 };
+      return completed;
     }
+    const tasks = this.tasks(p.clientId);
+    if (method === Method.Request || method === Method.Status) {
+      const { goal, rules, next, ...params } = p;
+      const grant = await this.forward(method, params);
+      return tasks.grant(p.clientId, p, grant);
+    }
+    if (method === Method.Navigate) tasks.begin(p, method, p.url);
     const result=await this.forward(method,p);
+    if (method === Method.Create) return tasks.newPage(p, result);
+    if (method === Method.Navigate) return tasks.finish(p, result);
+    if (method === Method.Release || method === Method.Close)
+      tasks.drop(p.clientId, p.sessionId, method === Method.Close ? p.pageId : undefined);
     if(method===Method.Release)this.engine.drop(p.clientId,p.sessionId);
     return result;
   }
@@ -280,16 +431,28 @@ export class Broker {
     const text=(v:unknown,max=2000)=>v===undefined||(typeof v==='string'&&v.length>0&&v.length<=max);
     const ref=p.ref===undefined||(typeof p.ref==='string'&&Find.Ref.test(p.ref));
     const scoped=(scope:unknown,scopeRef:unknown)=>text(scope)&& (scopeRef===undefined||typeof scopeRef==='string'&&Find.Ref.test(scopeRef))&&!(scope!==undefined&&scopeRef!==undefined);
-    const observe=(v:unknown)=>v===undefined||!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>['scope','scopeRef','maxChars'].includes(k))&&scoped((v as Params).scope,(v as Params).scopeRef)&&((v as Params).maxChars===undefined||Number.isSafeInteger((v as Params).maxChars)&&(v as Params).maxChars as number>0);
+    const terms=(v:unknown)=>Array.isArray(v)&&v.length>=1&&v.length<=8&&v.every(t=>typeof t==='string'&&t.trim().length&&t.length<=100);
+    const view=(v:Params)=>(text(v.match,100)||terms(v.match))&&[v.compact,v.refs].every(x=>x===undefined||typeof x==='boolean');
+    const observe=(v:unknown)=>v===undefined||v===false||(method===Method.Click&&v==='target')||!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>['scope','scopeRef','maxChars','compact','refs','match'].includes(k))&&view(v as Params)&&scoped((v as Params).scope,(v as Params).scopeRef)&&((v as Params).maxChars===undefined||Number.isSafeInteger((v as Params).maxChars)&&(v as Params).maxChars as number>0);
     let ok=text(p.selector)&&ref;
-    if(method===Method.Fill||method===Method.Click)ok&&=(p.selector===undefined)!==(p.ref===undefined)&&observe(p.observe)&&(method!==Method.Fill||(typeof p.value==='string'&&p.value.length<=16000));
-    if(method===Method.Locate)ok&&=text(p.text)&&text(p.role,64)&&text(p.name)&&(p.exact===undefined||typeof p.exact==='boolean')&&scoped(p.scope,p.scopeRef)&&[p.selector,p.ref,p.role,p.text].some(v=>v!==undefined);
-    if(method===Method.Snapshot)ok&&=scoped(p.scope,p.scopeRef)&&(p.outline===undefined||typeof p.outline==='boolean')&&[p.depth,p.maxChars].every(v=>v===undefined||Number.isSafeInteger(v)&&v>0);
+    if(Find.Interactions.has(method)&&p.timing!==undefined)ok&&=typeof p.timing==='boolean';
+    if(method===Method.Press)ok&&=Portable.PressKey.safeParse(p.key).success;
+    if(Find.Interactions.has(method))ok&&=(p.input===undefined||method===Method.Fill&&Portable.Key.safeParse(p.input).success)&&(p.next===undefined||TaskStore.Note.safeParse(p.next).success)&&(p.selector===undefined)!==(p.ref===undefined)&&observe(p.observe)&&(method!==Method.Fill||(typeof p.value==='string'&&p.value.length<=16000));
+    if(method===Method.Locate)ok&&=text(p.text)&&text(p.role,64)&&text(p.name)&&[p.exact,p.details,p.quick].every(v=>v===undefined||typeof v==='boolean')&&scoped(p.scope,p.scopeRef)&&
+      (p.terms===undefined ? [p.selector,p.ref,p.role,p.text,p.name].some(v=>v!==undefined) && !(p.name!==undefined && !p.role && !p.name.trim()) :
+       terms(p.terms) && !p.exact && [p.selector,p.ref,p.role,p.text,p.name].every(v=>v===undefined));
+    if (method === Method.Snapshot && p.view !== undefined && p.view !== 'text') {
+      if (!['layout','vision'].includes(p.view) || Object.keys(p).some(k => !['sessionId','pageId','clientId','view'].includes(k) && !(p.view==='layout' && (k==='match'||k==='maxChars')))) throw Error('invalid_params');
+    }
+    if(method===Method.Snapshot)ok&&=scoped(p.scope,p.scopeRef)&&(p.outline===undefined||typeof p.outline==='boolean')&&[p.depth,p.maxChars].every(v=>v===undefined||Number.isSafeInteger(v)&&v>0)&&view(p);
     if(!ok)throw Error('invalid_params');
   }
   async stop():Promise<void>{if(this.timer)clearInterval(this.timer);this.engine.drop();for(const ws of this.sockets)ws.terminate();await Promise.all(this.servers.map(s=>new Promise<void>(r=>s.close(()=>r()))));}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const app=new Broker(Config.load(process.argv[2]),process.argv[2]);app.start().then(()=>process.stderr.write('broker_ready\n')).catch(()=>{process.stderr.write('broker_start_failed\n');process.exitCode=1;});
+  const runtime = process.argv[2] ? undefined : Settings.read().runtime;
+  const file = process.argv[2] ?? (runtime && join(runtime, '.local', 'broker.json'));
+  if (!file) throw Error('missingConfigPath');
+  const app=new Broker(Config.load(file),file);app.start().then(()=>process.stderr.write('broker_ready\n')).catch(()=>{process.stderr.write('broker_start_failed\n');process.exitCode=1;});
   process.on('SIGINT',()=>void app.stop());process.on('SIGTERM',()=>void app.stop());
 }

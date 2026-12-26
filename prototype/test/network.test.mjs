@@ -38,18 +38,14 @@ test('capture records bounded request lifecycle, filters, details, bodies and st
 });
 
 test('network operation enforces authorization and shared debugger attach is reused', async () => {
-  const c = Object.create(ExtensionController.prototype);
   const cmds = [];
   const page = { pageId: 'p', clientId: 'c', sessionId: 's', tabId: 7, attached: false, debuggerOwned: false,
     groupId: -1, owned: false, url: 'https://x/' };
-  c.api = { debugger: { attach: async () => { cmds.push('attach'); }, detach:async () => { cmds.push('detach'); },
+  const c = new ExtensionController({ debugger: { attach: async () => { cmds.push('attach'); }, detach:async () => { cmds.push('detach'); },
     sendCommand: async (_t, method) => { cmds.push(method); return { targetInfo: { targetId: '7' } }; } },
-    tabs: { get: async () => ({ id: 7, url: 'https://x/', groupId: -1 }) } };
-  c.sessions = new Map([['s', { clientId: 'c', sessionId: 's', expires: Date.now() + 10000, pages: new Set(['p']) }]]);
-  c.pages = new Map([['p', page]]); c.attached = new Set(); c.intentionalDetach = new Set();
-  c.clock = Date.now; c.safeUrl = ExtensionController.prototype.safeUrl; c.checkGroup = ExtensionController.prototype.checkGroup;
-  c.network = new NetworkCapture(c.api);
-  c.grant = ExtensionController.prototype.grant; c.client = ExtensionController.prototype.client;
+    tabs: { get: async () => ({ id: 7, url: 'https://x/', groupId: -1 }) } });
+  c.sessions.set('s', { clientId: 'c', sessionId: 's', expires: Date.now() + 10000, pages: new Set(['p']) });
+  c.pages.set('p', page);
   c.version = () => ({ product: 'Chrome', userAgent: 'Chrome', protocolVersion: '1.3' });
   const info = await c.attach({ session: c.sessions.get('s'), page });
   assert.equal(info.tabId, 7);

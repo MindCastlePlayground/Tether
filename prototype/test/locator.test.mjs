@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { Finder, Rewrite, Snapshot } from '../dist/locator.js';
+import { pointerCheck } from '../dist/pointer.js';
 import { Engine } from '../dist/engine.js';
 import { Broker } from '../dist/broker.js';
 import { Refs } from '../dist/refs.js';
+import { Conditions } from '../dist/support.js';
+import { Portable } from '../dist/portable.js';
 
 const HTML = `<main><h1>Settings</h1>
 <form onsubmit="return false">
@@ -25,6 +28,59 @@ const click = async (p) => { const r = await run(p, 'click'); if (!('fail' in r)
 test.before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); page = await browser.newPage(); });
 test.after(async () => { await browser?.close(); });
 test.beforeEach(async () => { await page.setContent(HTML); await page.evaluate(() => { document.title = ''; }); });
+
+test('direct and portable operations do not activate the tab', async t => {
+  const front = t.mock.method(page, 'bringToFront', async () => { throw Error('unexpected activation'); });
+  const engine = new Engine(async () => {}); engine.page = async () => page;
+  for (const step of [{op:'hover',selector:'#save'},{op:'click',selector:'#save'},{op:'press',selector:'input[name=email]',key:'Enter'}]) {
+    assert.equal((await engine.run(step.op, step)).sideEffect, 'applied');
+    assert.equal((await Portable.perform(page, step)).sideEffect, 'applied');
+  }
+  assert.equal(front.mock.callCount(), 0);
+});
+
+test('candidate details distinguish offscreen duplicates and expose bounded state without form values', async () => {
+  await page.setContent('<div class="mode active" data-state="on" data-id="private"><button aria-pressed="true">More</button></div><button style="margin-top:200vh">More</button><input type="checkbox" value="private" checked disabled>');
+  const query = { role:'button', name:'More', exact:true };
+  const plain = await Finder.locate(page, query);
+  assert.deepEqual(plain.candidates.map(c=>[c.visible,c.inViewport,c.state]),[[true,true,undefined],[true,false,undefined]]);
+  const { candidates } = await Finder.locate(page, { ...query, details:true });
+  assert.deepEqual(candidates.map(c=>c.ref),plain.candidates.map(c=>c.ref));
+  assert.ok(candidates[1].rect.y > candidates[0].rect.y);
+  assert.equal(candidates[0].state[0]['aria-pressed'],'true');
+  assert.deepEqual(candidates[0].state[1],{tag:'div',class:'mode active','data-state':'on'});
+  const check = await Finder.locate(page,{selector:'input',details:true});
+  assert.deepEqual(check.candidates[0].state[0],{tag:'input',checked:true,disabled:true});
+  assert.equal(JSON.stringify(check.candidates[0].state).includes('private'),false);
+  assert.throws(()=>Broker.validate('locate',{...query,details:'yes'}));
+});
+
+test('compact matches retain link refs after long URLs and full scope returns the exact URL', async () => {
+  const url = 'https://example.org/?q='+'x'.repeat(6000);
+  await page.setContent('<a href="'+url+'">Item A</a><a href="/second">Item B</a>');
+  const result = await Finder.snapshot(page,{match:'Item',compact:true,maxChars:450});
+  assert.equal((result.tree.match(/- link "Item [AB]" \[ref=/g) ?? []).length,2);
+  assert.equal(result.truncated,true);
+  assert.ok(!result.tree.includes('?q='));
+  const ref = result.tree.match(/Item A" \[ref=(\w+)\]/)[1];
+  const [item] = (await Finder.locate(page,{ref,quick:true,details:true})).candidates;
+  assert.equal(item.ref,ref);
+  assert.equal(item.linkOrigin,'https://example.org');
+  assert.equal(item.selector,undefined);
+  assert.equal(JSON.stringify(item).includes('?q='),false);
+  const full = await Finder.snapshot(page,{scopeRef:ref,compact:false});
+  assert.ok(full.tree.includes(url));
+});
+
+test('visibility waits inspect all matches without generating selectors', async () => {
+  await page.setContent('<button hidden>More</button>'.repeat(20)+'<button>More</button>');
+  const check = condition => Conditions.run({condition,value:'button',sessionId:'s',pageId:'p',timeoutMs:0},
+    (_method,p)=>Finder.locate(page,p));
+  assert.equal((await check('visible')).passed,true);
+  assert.equal((await check('hidden')).passed,false);
+  await page.locator('button').last().evaluate(el=>el.hidden=true);
+  assert.equal((await check('hidden')).passed,true);
+});
 
 test('large snapshot assigns live identity refs with one browser evaluation', async () => {
   await page.setContent(Array.from({length: 200}, (_, i) => `<button onclick="document.title='${i}'">B${i}</button>`).join(''));
@@ -239,6 +295,78 @@ test('candidate count reports omissions and candidate refs target exact identiti
   assert.match(await selected.loc.evaluate(el => el.parentElement.textContent), /Order 8/);
 });
 
+test('pointer adapter keeps hit testing and stable geometry with stalled frames', async t => {
+  const client = page._connection.toImpl(page).delegate._mainFrameSession._client;
+  const send = client.send.bind(client);
+  let intercepted = 0;
+  t.mock.method(client, 'send', (method, params, ...rest) => {
+    const adjusted = pointerCheck(method, params);
+    if (adjusted) intercepted++;
+    return send(method, adjusted ?? params, ...rest);
+  });
+  await page.locator('#save').click({timeout:1500});
+  assert.equal(await page.title(), 'saved');
+  assert.equal(intercepted, 1);
+  const ref = await Refs.issue(page.locator('#save'));
+  const loc = await Refs.loc(page,ref);
+  const previous = await Refs.read(loc, ({injected}) => {
+    const original = injected.utils.builtins.requestAnimationFrame;
+    injected.utils.builtins.requestAnimationFrame = () => 0;
+    globalThis.restoreFrame = () => { injected.utils.builtins.requestAnimationFrame = original; };
+    return typeof original;
+  }, null);
+  assert.equal(previous, 'function');
+  try {
+    await page.evaluate(() => { document.title = ''; });
+    await page.locator('#save').click({timeout:1000});
+    assert.equal(await page.title(), 'saved');
+    await page.evaluate(() => {
+      document.title = '';
+      globalThis.move = setInterval(() => {
+        const el = document.querySelector('#save');
+        el.style.transform = 'translateX(' + (++el.tabIndex) + 'px)';
+      }, 12);
+    });
+    await assert.rejects(page.locator('#save').click({timeout:390}), /not stable/);
+    await page.evaluate(() => {
+      clearInterval(globalThis.move);
+      document.querySelector('main').insertAdjacentHTML('beforeend','<div style="position:fixed;inset:0;background:white"></div>');
+    });
+    await assert.rejects(page.locator('#save').click({timeout:450}), /intercepts pointer/);
+    assert.equal(await page.title(), '');
+  } finally {
+    await page.evaluate(() => clearInterval(globalThis.move));
+    await Refs.read(loc, () => { globalThis.restoreFrame(); delete globalThis.restoreFrame; }, null);
+  }
+});
+
+test('timing is opt-in and preserves live target identity, recording and hit testing', async () => {
+  const engine = new Engine(async () => {}); engine.page = async () => page;
+  assert.throws(() => Broker.validate('click', {selector:'#save',timing:1}));
+  const ref = (await Finder.locate(page,{text:'Save changes',exact:true,quick:true})).candidates[0].ref;
+  let recorded;
+  const r = await engine.run('click', {ref,timing:true,observe:{scope:'main'}}, t=>{ recorded=t; });
+  assert.equal(r.sideEffect,'applied');
+  assert.match(r.strategy,/actionable-ancestor/);
+  assert.deepEqual(recorded,r.target.portable);
+  assert.equal(recorded.role,'button');
+  assert.equal(await page.title(),'saved');
+  for (const key of ['resolve','metadata','portable','record','prepare','input','observe']) {
+    assert.ok(r.timing.stages[key].ms >= 0);
+    assert.ok(Number.isInteger(r.timing.stages[key].commands));
+  }
+  assert.doesNotMatch(JSON.stringify(r.timing), /Save|ref|button/);
+  await page.setContent('<button onclick="document.title=\'wrong\'">Go</button><div style="position:fixed;inset:0;background:white"></div>');
+  page.setDefaultTimeout(350);
+  try {
+    const blocked = await engine.run('click',{selector:'button'});
+    assert.equal(blocked.timing,undefined);
+    assert.equal(blocked.sideEffect,'none');
+    assert.equal(blocked.error,'target_obscured');
+    assert.notEqual(await page.title(),'wrong');
+  } finally { page.setDefaultTimeout(30000); }
+});
+
 test('action observations are opt-in, bounded, redacted and separate from execution', async () => {
   const engine = new Engine(async () => {}); engine.page = async () => page;
   const none = await engine.run('click', { selector: '#save' });
@@ -273,7 +401,11 @@ test('observation success cannot turn an uncertain action into success', async (
 });
 
 test('broker rejects invalid and conflicting nested observation parameters', () => {
-  for (const observe of [true, [], { maxChars: 0 }, { scope: 'a', scopeRef: 'tabc' }, { extra: true }]) {
+  assert.doesNotThrow(() => Broker.validate('click',{selector:'button',observe:'target'}));
+  for (const method of ['fill','press','hover']) {
+    assert.throws(() => Broker.validate(method,{selector:'button',key:'Enter',value:'x',observe:'target'}),/invalid_params/);
+  }
+  for (const observe of [true, 'page', [], { maxChars: 0 }, { scope: 'a', scopeRef: 'tabc' }, { extra: true }]) {
     assert.throws(() => Broker.validate('click', { selector: 'button', observe }));
   }
   assert.doesNotThrow(() => Broker.validate('click', { ref: 't' + 'a'.repeat(32) + 'e12', observe: { maxChars: 20 } }));
@@ -314,4 +446,121 @@ test('filling an existing textarea value never echoes it through target metadata
   const engine = new Engine(async () => {}); engine.page = async () => page;
   const r = await engine.run('fill', { selector: 'textarea', value });
   assert.equal(r.sideEffect, 'applied'); assert.equal(JSON.stringify(r).includes('private-existing-value'), false);
+});
+
+test('hover keeps the inner target and pressing Enter uses the focused field', async () => {
+  const engine = new Engine(async () => {}); engine.page = async () => page;
+  await page.setContent('<button><span id="menu" onmouseenter="document.title=\'open\'">Menu</span></button><input aria-label="Search" onkeydown="document.title=event.key">');
+  const ref = (await Finder.locate(page, {role:'textbox',name:'Search'})).candidates[0].ref;
+  assert.equal((await engine.run('hover',{selector:'#menu'})).sideEffect,'applied');
+  assert.equal(await page.title(),'open');
+  assert.equal((await engine.run('press',{ref,key:'Enter'})).sideEffect,'applied');
+  assert.equal(await page.title(),'Enter');
+  await page.locator('input').evaluate(el=>el.remove());
+  assert.equal((await engine.run('press',{ref,key:'Enter'})).error,'ref_stale');
+});
+
+test('incidental quantities redact the field without mangling refs, titles or unrelated prices', async () => {
+  const engine = new Engine(async () => {}); engine.page = async () => page;
+  await page.setContent('<title>Cart 12</title><main><button>Continue</button><input type="checkbox"><input aria-label="Quantity" value="1"><input aria-label="Search"><h1>Price 129</h1></main>');
+  const r = await engine.run('fill',{selector:'input[aria-label=Search]',value:'private-482',observe:{}});
+  assert.equal(r.after.title,'Cart 12');
+  assert.match(r.after.tree,/Price 129/);
+  assert.match(r.after.tree,/button "Continue"/);
+  assert.match(r.after.tree,/Quantity.*: \[redacted\]/);
+  assert.doesNotMatch(JSON.stringify(r),/private-482/);
+  const ref = r.after.tree.match(/Quantity.*?\[ref=([a-z0-9]+)\]/)[1];
+  assert.equal((await Finder.locate(page,{ref})).count,1);
+});
+
+test('generic pointer labels replay only when unique, exact, non-editable and on the same node', async () => {
+  await page.setContent('<style>div,span{cursor:pointer}</style><div>降价</div><div>降价中</div><div>重复</div><span>重复</span><div contenteditable>private</div><div><span>nested</span></div>');
+  const lookup = async selector => (await Finder.locate(page, {selector})).candidates[0];
+  const filter = await lookup('div:first-of-type');
+  assert.deepEqual(filter.portable,{text:'降价'});
+  assert.equal(await page.locator(filter.selector).count(),1);
+  assert.equal((await lookup('div:nth-of-type(3)')).portable,undefined);
+  assert.equal((await lookup('div[contenteditable]')).portable,undefined);
+  assert.equal((await lookup('div:last-of-type')).portable,undefined);
+});
+
+test('name without role finds accessible labels, terms apply to one control and preserve scope', async () => {
+  await page.setContent('<button aria-label="Next page 2"><i></i></button>' +
+    '<section><button>Blue length 120</button><button>Blue length 200</button>' +
+    '<span style="cursor:pointer">Select type</span></section>' +
+    '<button>Blue length 120</button><button>Red</button>');
+  Broker.validate('locate',{name:'Next page'});
+  const pageButton = await Finder.locate(page,{name:'next page',quick:true});
+  assert.equal(pageButton.count,1);
+  assert.equal(pageButton.candidates[0].name,'Next page 2');
+  const scoped = await Finder.locate(page,{scope:'section',terms:['120','BLUE'],quick:true});
+  assert.equal(scoped.count,1);
+  assert.equal(scoped.candidates[0].name,'Blue length 120');
+  assert.equal((await Finder.locate(page,{terms:['Red','120']})).count,0);
+  assert.equal((await Finder.locate(page,{terms:['Blue','120'],quick:true})).count,2);
+  assert.equal((await Finder.locate(page,{name:'Select type',quick:true})).count,1);
+  assert.equal((await Finder.locate(page,{name:'next page 2',exact:true})).count,0);
+  const ref = scoped.candidates[0].ref;
+  await page.locator('section button').first().evaluate(el => el.replaceWith(el.cloneNode(true)));
+  assert.equal((await Finder.resolve(page,{ref},'click')).fail.error,'ref_stale');
+  for (const params of [{terms:[]},{terms:[' ']},{terms:['one'],role:'link'},{terms:['one'],exact:true},
+    {terms:['A'],ref:'t1'},{terms:['A'],selector:'a'},{terms:Array(9).fill('A')},{terms:['a'.repeat(101)]}])
+    assert.throws(()=>Broker.validate('locate',params),/invalid_params/);
+});
+
+test('literal snapshot alternatives include neighbors while keeping pipes literal', async () => {
+  await page.setContent('<button>One</button><p>before</p><p>middle</p><p>after</p><button>Two</button><button>One|Two</button>');
+  const r = await Finder.snapshot(page,{compact:true,match:['one','two']});
+  assert.match(r.tree,/button "One"/);
+  assert.match(r.tree,/button "Two"/);
+  assert.doesNotMatch(r.tree,/middle/);
+  const literal = await Finder.snapshot(page,{match:'One|Two'});
+  assert.doesNotMatch(literal.tree,/button "One"/);
+  assert.match(literal.tree,/One\|Two/);
+  for (const match of [[],[''],['A',false],Array(9).fill('X')])
+    assert.throws(()=>Broker.validate('snapshot',{match}),/invalid_params/);
+  Broker.validate('snapshot',{match:['one','two']});
+});
+
+test('limited name and text searches keep complete captions and disambiguate before truncation', async () => {
+  await page.setContent('<aside><button>42</button></aside><main>' +
+    Array.from({length:32},(_,i)=>'<a href="#'+i+'">Project 42 report '+i+'</a>').join('') +
+    '<button aria-label="Open entry 42 of 100">42</button><button>42</button></main>');
+  const byName = await Finder.locate(page,{scope:'main', name:'42', quick:true});
+  assert.equal(byName.count,34);
+  assert.equal(byName.truncated,true);
+  assert.equal(byName.candidates.length,10);
+  assert.equal(byName.candidates[0].name,'42');
+  assert.equal(byName.candidates[1].name,'Open entry 42 of 100');
+  const byText = await Finder.locate(page,{scope:'main', text:'42', quick:true});
+  assert.equal(byText.count,34);
+  assert.equal(byText.candidates[0].name,'Open entry 42 of 100');
+  assert.equal(byText.candidates[0].ref,byName.candidates[1].ref);
+  assert.equal(byText.candidates[1].ref,byName.candidates[0].ref);
+  assert.equal(new Set(byText.candidates.map(c=>c.ref)).size,10);
+  await page.locator('main button').last().evaluate(e=>e.remove());
+  const missing = await Finder.locate(page,{scope:'main',name:'42',exact:true,quick:true});
+  assert.equal(missing.count,0);
+  assert.match(missing.hint,/visible caption/);
+  const exact = await Finder.locate(page,{scope:'main',text:'42',exact:true,quick:true});
+  assert.equal(exact.count,1);
+  assert.equal(exact.candidates[0].ref,byName.candidates[1].ref);
+});
+
+test('name and terms group repeated captions but retain distinct choices and nested actions', async () => {
+  await page.setContent('<main>' +
+    '<div style="cursor:pointer" aria-label="Blue wool"><img alt="Blue wool"><span title="Blue wool">Blue wool</span></div>' +
+    '<button>Blue wool</button>' +
+    '<div style="cursor:pointer" aria-label="Blue wool"><span role="button" tabindex="0">Blue wool</span></div>' +
+    '<aside><div style="cursor:pointer" aria-label="Blue wool"><span onclick="void 0" title="Blue wool">Blue wool</span></div></aside>' +
+    '</main>');
+  const names = await Finder.locate(page,{name:'Blue wool',exact:true,quick:true});
+  const terms = await Finder.locate(page,{terms:['WOOL','blue'],quick:true});
+  assert.equal(names.count,6);
+  assert.deepEqual(names.candidates.map(x=>x.tag), ['div','button','div','span','div','span']);
+  assert.deepEqual(terms.candidates.map(x=>x.ref), names.candidates.map(x=>x.ref));
+  const byText = await Finder.locate(page,{scope:'main > div:first-child',text:'Blue wool',exact:true,quick:true});
+  assert.equal(byText.candidates[0].tag,'span');
+  const scoped = await Finder.locate(page,{scope:'aside',terms:['blue','wool'],quick:true});
+  assert.equal(scoped.count,2);
 });

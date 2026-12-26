@@ -1,6 +1,7 @@
 import { Rollback } from '../prototype/scripts/rollback.mjs';
 
 export class Cmd {
+  static CONFIG = 'config';
   static INSTALL = 'install';
   static DOCTOR = 'doctor';
   static EXTENSION = 'extension';
@@ -96,6 +97,7 @@ export class Opt {
 
 // Value-taking install options.
 export class Arg {
+  static CONFIG = 'config';
   static AGENT = 'agent';
   static SCOPE = 'scope';
   static PROJECT = 'project';
@@ -184,7 +186,7 @@ export class Install {
   static ANCHOR = '【选择此目录加载Tether扩展】.txt';
   static LOCATION = 'installation.json';
   static EXTENSION_LOCATION = 'extension-location.json';
-  static VERSION = '3.6.0';
+  static VERSION = '3.7.0';
   static RETRIES = 5;
   static RETRY_MS = 2000;
   static SERVER = 'tether';
@@ -194,7 +196,7 @@ export class Install {
   static VALUES = [Arg.AGENT, Arg.SCOPE, Arg.PROJECT, Arg.HOME, Arg.RUNTIME, Arg.BROWSER, Arg.LANGUAGE, Arg.PYTHON];
   static FLAGS = ['dry-run', 'open-browser', 'no-register', 'help', Opt.NO_OPEN, InstallOption.ONLINE];
   static EXTRA_FLAGS = [InstallOption.FORCE, InstallOption.UPGRADE];
-  static COMMANDS = [Cmd.INSTALL, Cmd.DOCTOR, Cmd.RECORDS, Cmd.EXTENSION, Cmd.HELP, Cmd.UPGRADE, Cmd.UPDATE, Cmd.ROLLBACK, Cmd.POLICY];
+  static COMMANDS = [Cmd.INSTALL, Cmd.DOCTOR, Cmd.RECORDS, Cmd.EXTENSION, Cmd.HELP, Cmd.UPGRADE, Cmd.UPDATE, Cmd.ROLLBACK, Cmd.POLICY, Cmd.CONFIG];
   static OPTION = { DRY: 'dry-run', OPEN: 'open-browser', NO_REGISTER: 'no-register', NO_OPEN: Opt.NO_OPEN };
   static BROWSERS = ['chrome', 'edge'];
   static LANGUAGES = [Lang.EN, Lang.ZH];

@@ -40,6 +40,15 @@ export class SessionMode {
   static InvalidName = /[\u0000-\u001f\u007f]/;
 }
 
+export class SettingsMessage {
+  static Page = 'options.html';
+  static Request = 'settings.request';
+  static Result = 'settings.result';
+  static Read = 'read';
+  static Save = 'save';
+  static Timeout = 6000;
+}
+
 export class PopupMessage {
   static Status = 'popup.status';
   static Port = 'popup';
@@ -150,6 +159,7 @@ export class PolicySummary {
 
 export class Failure {
   static Payload = 'payload_too_large';
+  static ImageTimeout = 'image_timeout';
   static Invalid = 'invalid_request';
   static Forbidden = 'not_authorized';
   static Missing = 'resource_unavailable';

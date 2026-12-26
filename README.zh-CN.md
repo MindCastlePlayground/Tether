@@ -16,10 +16,11 @@ Tether 面向个人浏览器任务和小团队流程，适合 Agent 或脚本在
 
 ## 功能
 
-- 在已授权标签页运行 Playwright 操作序列或页面 JavaScript（`execute`）。[开启并使用 execute](skills/tether-browser/SKILL.zh-CN.md#执行脚本)。
+- 通过现有 Tether 工具[生成独立 Playwright 脚本](skills/tether-browser/references/playwright.zh-CN.md)。默认精简快照，自动记录点击与填写，可批量执行、压缩后恢复并在新授权页回放。短上下文模型可设置 `BB_MCP_PROFILE=compact`，只加载 18 个工具。
+- 在已授权标签页运行 Playwright 操作序列或页面 JavaScript（`execute`）。[开启并使用 execute](skills/tether-browser/references/browser.zh-CN.md#执行脚本)。
 - [信使测试沙箱](sandbox/README.md)：通过八个 MCP 工具无人值守测试扩展，提供容器命令、Playwright、截图和专用浏览器的完整 CDP 控制。
 - 网络流量检查（`network`）：监听已授权页面的请求，查看请求头、请求正文、响应状态和响应正文，按 URL/类型筛选与分页读取。`op: "http"` 把已采集的请求和响应导出为 `.http` 文本。
-- 支持工具（`diagnose`、`wait`、`assert`、`records`）可报告运行状态、等待页面条件，并导出最多 200 条按身份隔离的内存元数据。`trace` 保留 navigate、click、fill、wait、assert 条目，包含填写值。`preset` 保存步骤、导出 Playwright 脚本，并在已授权页面上执行已保存的预设。
+- 支持工具（`diagnose`、`wait`、`assert`、`records`）可报告运行状态、等待页面条件，并导出最多 200 条按身份隔离的内存元数据。`trace` 恢复任务。`preset` 用 taskId 导出参数化脚本或回放，旧版手写预设仍保留原值。
 - 页面业务工具支持文件输入框上传、同源 GET 下载、JavaScript 对话框以及显式选择的弹窗。上传每文件上限 16 MiB；下载上限 16 MiB，且不捕获任意浏览器下载。
 - 提供 Node.js、Python 客户端及 stdio MCP 服务。
 - 可新建任务标签组（`newGroup`），也可接管客户端明确指定的一个已有 HTTP(S) 标签（`attachExisting`）。
@@ -46,8 +47,35 @@ Tether 面向个人浏览器任务和小团队流程，适合 Agent 或脚本在
 npm install --package-lock=false
 node bin/tether.mjs install
 ```
-版本号使用 `a.b.c`：大功能或破坏性更新递增 `a`，兼容功能递增 `b`，修复递增 `c`。大版本必须同步更新所有配套组件和文档。详见 [3.6.0 发布说明](docs/RELEASE-v3.6.0.zh-CN.md)。
+Tether 使用三段版本号。升级规则和同步命令见[版本约定](docs/DEVELOPMENT.zh-CN.md)，本次变更见 [3.7.0 发布说明](docs/RELEASE-v3.7.0.zh-CN.md)。
 安装器会自动检测受支持的 Agent 宿主，一条命令完成 runtime 准备与配置，并打开扩展管理页和扩展目录。安装器本身不启动 Broker；加载扩展后默认由 `auto` 模式管理，每 30 秒探测一次。MCP 与 Native Host 都可拉起同一 runtime 的 Broker；共享 runtime 模式为 `off` 时，MCP 不会重新拉起。普通操作默认放行，`execute` 需显式授权，需要精细控制时可用 `tether policy` 添加 allow/deny/ask 规则。生成的 runtime 凭据与私钥应留在本机。
+
+## 用户级全局配置
+
+点击浏览器工具栏的 **Tether → 全局设置**，即可切换工具模式、调整快照长度和 MCP 语言、配置启动行为和文件路径。左侧显示实际编辑的配置文件，点击复制按钮可以核对路径。首次保存会创建文件。点击 **保存更改** 或按 `Ctrl+S`（macOS 用 `⌘S`）后，重连 MCP 使配置生效。更改启动选项不会立即启停正在运行的服务。
+
+设置页通过本机 Native Host 读写文件，Broker 停止时也能使用。文件在编辑期间被其他程序改动时，页面会保留草稿并提示重新加载。使用旧版扩展时，请先更新运行时并重新加载扩展。
+
+同一用户下的 Agent 和项目可以共用一份配置。执行 `tether config path` 查看路径，`tether config init` 创建文件，已有文件不会被覆盖。从仓库运行时用 `node bin/tether.mjs` 代替 `tether`。
+
+- Windows 默认使用 `%APPDATA%\Tether\config.json`。
+- Linux 和 macOS 默认使用 `~/.config/tether/config.json`，已设置绝对路径 `XDG_CONFIG_HOME` 时使用其下的 `tether/config.json`。
+- 用环境变量 `TETHER_CONFIG_FILE` 指定其他绝对路径。CLI 可以用 `--config PATH` 覆盖本次选择。安装时指定的路径会传给所选 Agent 和扩展。扩展优先使用 Native Host 收到的环境变量，仅在某个 Agent 内覆盖的路径只影响该 Agent。
+
+短上下文模型可以把以下字段合并到配置，保存后重连 MCP。
+
+```json
+{
+  "mcpProfile": "compact",
+  "snapshotMaxChars": 1200,
+  "language": "zh-CN",
+  "scriptsDir": "./scripts"
+}
+```
+
+默认 `mcpProfile` 为 `full`，`snapshotMaxChars` 为 1600，允许 1 到 30000。导出脚本保存在 `scriptsDir/<客户端配置文件名>/`。可选 `browser` 为 `chrome` 或 `edge`，`browserWake` 和 `brokerAutostart` 为布尔值，仅控制 MCP 的自动启动行为。已有的 MCP 环境变量优先于文件中的同名设置。
+
+`runtime` 指向已安装的运行目录，也可用 `tether config init --runtime PATH` 写入。CLI 显式的 `--runtime` 或 `--home` 优先。MCP 和 SDK 依次使用 `BB_CLIENT_CONFIG`、全局 `clientConfig`、`<runtime>/.local/agent.json`。文件内相对路径按配置文件所在目录解析。凭据、私钥和策略仍由运行目录管理。旧版 Windows 启动器可能固定客户端路径或过滤环境变量，更新方式见[连接说明](skills/tether-browser/references/setup.zh-CN.md)。
 
 ## 第一次浏览器任务
 
@@ -100,7 +128,7 @@ Logo 以青绿色连接环绕过深蓝色竖笔，形成小写 t。[品牌资源
 - [验收摘要](prototype/VERIFICATION.zh-CN.md) / [Verification summary](prototype/VERIFICATION.md)。
 
 - [开发与发布](docs/DEVELOPMENT.zh-CN.md) — `dev` 开发集成与 `main` 发布流程。
-- [Tether 3.6.0 发布说明](docs/RELEASE-v3.6.0.zh-CN.md) / [English](docs/RELEASE-v3.6.0.md)。
+- [Tether 3.7.0 发布说明](docs/RELEASE-v3.7.0.zh-CN.md) / [English](docs/RELEASE-v3.7.0.md)。
 
 ## Agent Skill
 

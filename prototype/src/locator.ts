@@ -45,6 +45,46 @@ export class Rewrite {
 
 /** Compacts Playwright's AI aria snapshot and remembers role/name per ref. */
 export class Snapshot {
+  static brief(raw: string, match?: string | string[], compact = true): { tree: string; omitted: boolean } {
+    // A single tracking URL can exceed the entire view. Keep the link and its
+    // ref, and never present a partial URL as a usable navigation target.
+    const all = raw.split('\n');
+    const lines = compact ? all.filter(line => line.length <= 256 || !/^\s*- \/url: /.test(line)) : all;
+    let omitted = lines.length !== all.length;
+    if (match) {
+      const keys = (Array.isArray(match) ? match : [match]).map(s => s.toLowerCase());
+      const keep = new Set<number>();
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].toLowerCase();
+        if (!keys.some(key => line.includes(key))) continue;
+        keep.add(i - 1).add(i).add(i + 1);
+      }
+      return { tree: lines.filter((_, i) => keep.has(i)).join('\n'), omitted };
+    }
+    const out: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const group = lines[i].match(/^( *)- (list|table|rowgroup)(?: |:|$)/);
+      out.push(lines[i]);
+      if (!group) continue;
+      const indent = group[1].length;
+      const item = group[2] === 'list' ? '- listitem' : '- row';
+      let end = i + 1, count = 0, cut = 0;
+      for (; end < lines.length; end++) {
+        const line = lines[end];
+        const text = line.trimStart();
+        const depth = line.length - text.length;
+        if (depth <= indent) break;
+        if (depth === indent + 2 && (text === item || text.startsWith(item + ':') || text.startsWith(item + ' '))) {
+          if (++count === 3) cut = end;
+        }
+      }
+      if (count <= 3) continue;
+      out.push(...lines.slice(i + 1, cut), ' '.repeat(indent + 2) + '… (+' + (count - 2) + ')');
+      omitted = true;
+      i = end - 1;
+    }
+    return { tree: out.join('\n'), omitted };
+  }
   static parse(raw: string): Map<string, Info> {
     const refs = new Map<string, Info>();
     for (const line of raw.split('\n')) {
@@ -91,10 +131,23 @@ export class Finder {
     return { loc, how: Strategy.Selector };
   }
 
-  static async snapshot(page: Page, p: Params): Promise<Params> {
+  static async snapshot(page: Page, p: Params & { [Find.Probe]?: string | null }): Promise<Params> {
+    // Internal waits test the entire semantic snapshot before output limits or ref generation.
+    const probe = p[Find.Probe];
+    if (probe === null) return { url: page.url() };
+    if (probe !== undefined) return { matched: (await page.ariaSnapshot()).includes(probe), url: page.url() };
     const scope = await Finder.scope(page, p);
     if (scope && 'fail' in scope) return scope.fail;
     const depth = Number.isInteger(p.depth) && p.depth > 0 ? p.depth : undefined;
+    if (p.refs === false && !p.outline) {
+      // Portable steps use semantic locators. Skip document refs and their CDP lookup.
+      const raw = await (scope ? scope.loc : page).ariaSnapshot({ depth });
+      const max = Math.min(p.maxChars ?? 1600, Find.Chars);
+      const brief = p.compact || p.match ? Snapshot.brief(raw, p.match, p.compact !== false) : {tree: raw, omitted: false};
+      const cut = Snapshot.cut(brief.tree, max);
+      return { url: page.url(), tree: cut.tree || brief.tree.slice(0, max),
+        truncated: cut.truncated || brief.omitted, sideEffect: 'none' };
+    }
     const raw = await (scope ? scope.loc : page).ariaSnapshot({ mode: Find.AI, depth });
     let tree = Snapshot.compact(raw);
     if (p.outline) {
@@ -104,17 +157,18 @@ export class Finder {
       tree = (selected.length ? selected : lines.filter(line => line.startsWith('- '))).join('\n');
     }
     const max = Number.isInteger(p.maxChars) && p.maxChars > 0 ? Math.min(p.maxChars, Find.Chars) : Find.Chars;
-    const first = Snapshot.cut(tree, max);
+    const brief = (p.compact || p.match) && !p.outline ? Snapshot.brief(tree, p.match, p.compact !== false) : { tree, omitted: false };
+    const first = Snapshot.cut(brief.tree, max);
     const refs = Snapshot.parse(first.tree);
     const mapped = await Refs.batch(page, [...refs.keys()], scope?.loc);
     tree = first.tree.replace(/\[ref=([a-z0-9]+)\]/g, (_, ref) => mapped.get(ref) ? `[ref=${mapped.get(ref)}]` : '');
     const result = Snapshot.cut(tree, max);
-    const truncated = first.truncated || result.truncated;
+    const truncated = brief.omitted || first.truncated || result.truncated;
     return { url: page.url(), title: await page.title(), tree: result.tree, refs: Snapshot.parse(result.tree).size,
       truncated, hint: truncated ? FindHint.Truncated : FindHint.Snapshot, sideEffect: 'none' };
   }
 
-  static async locate(page: Page, p: Params): Promise<Params> {
+  static async locate(page: Page, p: Params & { [Find.Probe]?: string }): Promise<Params> {
     const scope = await Finder.scope(page, p);
     if (scope && 'fail' in scope) return scope.fail;
     const root = scope ? scope.loc : page;
@@ -127,25 +181,42 @@ export class Finder {
         const within = await scope.loc.evaluate((el, target) => el.contains(target), await loc.elementHandle());
         if (!within) return { count: 0, shown: 0, truncated: false, candidates: [], sideEffect: 'none', hint: FindHint.Missing };
       }
+    } else if (p.terms || (p.name && !p.role && !p.text && !p.selector)) {
+      const found = await Refs.labels(scope?.loc ?? page.locator(':root'), p.terms ?? [p.name], !!p.exact);
+      if (!found) return { sideEffect: 'none', error: FindCode.Stale, hint: FindHint.Stale };
+      const candidates = await Finder.list(found.root, found.refs.length, p.details, p.quick, found.refs);
+      const result = Finder.found(found.count, candidates);
+      if (!found.count && p.name && p.exact) result.hint = FindHint.Caption;
+      return result;
     } else if (p.selector) loc = root.locator(p.selector);
     else if (p.role) loc = root.locator(`internal:role=${p.role}` + (p.name ?? p.text ? `[name=${Rewrite.q(p.name ?? p.text, !!p.exact)}]` : ''));
     else if (p.text) loc = root.locator(`internal:text=${Rewrite.q(p.text, !!p.exact)}`);
     if (!loc) return { sideEffect: 'none', error: FindCode.Query };
+    if (p[Find.Probe] !== undefined) {
+      // Visibility conditions apply to all matches, including those beyond the candidate limit.
+      const visible = await loc.filter({visible:true}).count();
+      return { matched: p[Find.Probe] === 'visible' ? visible > 0 : visible === 0, url: page.url() };
+    }
     const total = await Finder.count(loc);
     if (total < 0) return { sideEffect: 'none', error: FindCode.Invalid, hint: FindHint.Invalid };
-    const candidates = await Finder.list(loc, total);
+    const pinned = total > 1 ? await Refs.candidates(loc, !p.exact ? p.text ?? p.name : undefined) : undefined;
+    const candidates = await Finder.list(loc, pinned?.length ?? total, p.details, p.quick, pinned);
+    return Finder.found(total, candidates);
+  }
+
+  private static found(total: number, candidates: Params[]): Params {
     return { count: total, shown: candidates.length, truncated: total > candidates.length, candidates, sideEffect: 'none',
-      ...(total > candidates.length ? { hint: FindHint.Truncated } : total ? {} : { hint: FindHint.Missing }) };
+      ...(total > candidates.length ? { hint: FindHint.Many } : total ? {} : { hint: FindHint.Missing }) };
   }
 
   /** Resolves a ref or selector to exactly one element before any side effect happens. */
   static async resolve(page: Page, p: Params, method: string): Promise<Resolved> {
     let r = p.ref ? await Finder.byRef(page, p.ref) : await Finder.bySelector(page, p.selector, method);
-    if (!('fail' in r)) r = method === Method.Fill ? await Finder.field(r) : await Finder.actionable(r);
+    if (!('fail' in r) && (method === Method.Click || method === Method.Fill)) r = method === Method.Fill ? await Finder.field(r) : await Finder.actionable(r);
     return r;
   }
 
-  static async target(page: Page, loc: Locator): Promise<Params> { return Finder.describe(loc); }
+  static async target(page: Page, loc: Locator, mark?: (stage:string)=>void): Promise<Params> { return Finder.describe(loc,false,undefined,false,mark); }
 
   private static async byRef(page: Page, ref: string): Promise<Resolved> {
     const loc = await Refs.loc(page, ref);
@@ -247,13 +318,13 @@ export class Finder {
   /** Moves a match on nested text (span inside a button) to the control that receives the click. */
   private static async actionable(r: { loc: Locator; how: string; hint?: string }): Promise<Resolved> {
     const up = r.loc.locator(Find.Actionable);
-    if (await Finder.count(up) !== 1) return r;
-    const handle = await up.elementHandle();
-    let same: boolean;
-    try { same = await r.loc.evaluate((e, a) => e === a, handle); } finally { await handle?.dispose(); }
-    if (same) return r;
-    const loc = await Finder.pin(up);
-    return loc ? { loc, how: r.how + Strategy.Retarget, hint: r.hint ?? FindHint.Retarget } : { fail: { sideEffect: 'none', error: FindCode.Stale, hint: FindHint.Stale } };
+    const ref = await Refs.issue(up);
+    if (!ref) return r;
+    const loc = await Refs.loc(up.page(), ref);
+    const original = await Refs.issue(r.loc);
+    if (!original) return { fail: { sideEffect: 'none', error: FindCode.Stale, hint: FindHint.Stale } };
+    if (ref === original) return r;
+    return { loc, how: r.how + Strategy.Retarget, hint: r.hint ?? FindHint.Retarget };
   }
 
   private static async field(r: { loc: Locator; how: string; hint?: string }): Promise<Resolved> {
@@ -267,40 +338,82 @@ export class Finder {
     return { fail: { sideEffect: 'none', error: FindCode.Fill, hint: FindHint.Fill, target: await Finder.describe(r.loc) } };
   }
 
-  private static async list(loc: Locator, n: number): Promise<Params[]> {
+  private static async list(loc: Locator, n: number, details = false, quick = false, pinned?: string[]): Promise<Params[]> {
     const out: Params[] = [];
-    for (let i = 0; i < Math.min(Math.max(n, 0), Find.Candidates); i++) {
-      const item = await Finder.pin(n === 1 ? loc : loc.nth(i));
-      if (!item) continue;
-      const d = await Finder.describe(item);
+    const describe = async (i: number) => {
+      const ref = pinned ? pinned[i] : await Refs.issue(n === 1 ? loc : loc.nth(i));
+      if (!ref) return;
+      const item = await Refs.loc(loc.page(), ref);
+      const d = await Finder.describe(item, details, ref, quick);
+      if (quick) return d;
       const act = await Finder.actionable({ loc: item, how: '' });
       if ('loc' in act && act.loc !== item) d.actionable = await Finder.describe(act.loc);
-      out.push(d);
+      return d;
+    };
+    const count = Math.min(n, Find.Candidates);
+    for (let i = 0; i < count; i += 2) {
+      const pair = await Promise.all([describe(i), i + 1 < count ? describe(i + 1) : undefined]);
+      for (const item of pair) if (item) out.push(item);
     }
     return out;
   }
 
   /** Role, name and a selector verified to match only this element. */
-  static async describe(loc: Locator): Promise<Params> {
+  static async describe(loc: Locator, details = false, pinned?: string, quick = false, mark?: (stage:string)=>void): Promise<Params> {
     const out: Params = { context: null };
-    out.ref = await Refs.issue(loc);
-    if (out.ref) loc = await Refs.loc(loc.page(), out.ref);
+    out.ref = pinned ?? await Refs.issue(loc);
+    if (out.ref && !pinned) loc = await Refs.loc(loc.page(), out.ref);
     try {
       const line = (await loc.ariaSnapshot({ depth: 1 })).split('\n')[0];
       const m = line.match(Find.Head);
       if (m) { out.role = m[1]; if (m[2]) out.name = JSON.parse(`"${m[2]}"`).slice(0, Find.Name); }
     } catch {}
     try {
-      const e = await loc.evaluate(el => ({ tag: el.tagName.toLowerCase(), visible: !!(el as HTMLElement).offsetParent || getComputedStyle(el).position === 'fixed', text: (el.textContent ?? '').replace(/\s+/g, ' ').trim() }));
-      out.tag = e.tag; out.visible = await loc.isVisible();
-      if (!out.name && e.text) out.text = e.text.slice(0, Find.Name);
+      const e = await Refs.read(loc, ({ elements: [el], injected, frameVisible }, opts) => {
+        const { x, y, width, height, right, bottom } = el.getBoundingClientRect();
+        const inViewport = width > 0 && height > 0 && right > 0 && bottom > 0 && x < innerWidth && y < innerHeight;
+        const coveredBy = inViewport ? injected._engines.get(opts.engine)?.cover(el, {
+          left: Math.max(0,x), top: Math.max(0,y), right: Math.min(innerWidth,right), bottom: Math.min(innerHeight,bottom),
+        }, opts.describe) : undefined;
+        const info = { tag: el.tagName.toLowerCase(), inViewport, coveredBy, visible: injected.elementState(el, "visible", frameVisible).matches,
+          text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, opts.limit) };
+        if (!opts.details) return info;
+        const state = [];
+        for (let node: Element | null = el; node && state.length < 4; node = node.parentElement) {
+          const row: Record<string, string | boolean> = { tag: node.tagName.toLowerCase() };
+          for (const key of ['class','aria-checked','aria-selected','aria-pressed','aria-current','aria-expanded','aria-disabled','data-state']) {
+            const value = node.getAttribute(key);
+            if (value) row[key] = value.trim().replace(/\s+/g, ' ').slice(0, 200);
+          }
+          if (node.matches(':disabled')) row.disabled = true;
+          if (node.matches('input[type=checkbox],input[type=radio]')) row.checked = (node as HTMLInputElement).checked;
+          state.push(row);
+        }
+        const linkOrigin = el instanceof HTMLAnchorElement && /^https?:$/.test(el.protocol) ? el.origin : undefined;
+        return { ...info, rect: { x, y, width, height }, state, linkOrigin };
+      }, { details, limit: Find.Name, engine: Find.RefEngine, describe: details || quick });
+      if (!e) return out;
+      out.tag = e.tag; out.visible = e.visible;
+      out.inViewport = e.inViewport;
+      if (e.coveredBy) { out.centerCovered = true; out.coveredBy = e.coveredBy; }
+      if ('rect' in e) { out.rect = e.rect; out.state = e.state; out.linkOrigin = e.linkOrigin; }
+      if (!out.name && e.text) out.text = e.text;
     } catch {}
-    out.selector = await Finder.unique(loc, out);
+    if (quick) return out;
+    mark?.('metadata');
+    out.portable = await Finder.portable(loc, out);
+    mark?.('portable');
+    out.selector = out.portable?.role
+      ? `internal:role=${out.role}[name=${Rewrite.q(out.name, true)}]`
+      : out.portable?.text ? `internal:text=${Rewrite.q(out.portable.text, true)}`
+      : out.portable?.selector ?? await Finder.unique(loc, out);
     out.selectorUnique = !!out.selector;
+    mark?.('selector');
     const context = loc.locator(Find.Context);
-    if (await Finder.count(context) === 1) {
-      out.context = await context.evaluate(el => ({ tag: el.tagName.toLowerCase(), name: el.getAttribute('aria-label') || undefined, text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 160) }));
-      out.context.ref = await Refs.issue(context);
+    const contextRef = await Refs.issue(context);
+    if (contextRef) {
+      const parent = await Refs.read(await Refs.loc(loc.page(), contextRef), ({ elements: [el] }) => ({ tag: el.tagName.toLowerCase(), name: el.getAttribute('aria-label') || undefined, text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 160) }), null);
+      if (parent) out.context = { ...parent, ref: contextRef };
     }
     return out;
   }
@@ -309,15 +422,40 @@ export class Finder {
     const page = loc.page();
     const options: string[] = [];
     try { options.push((await loc.normalize() as unknown as { _selector: string })._selector); } catch {}
-    if (d.role && d.name) options.push(`internal:role=${d.role}[name=${Rewrite.q(d.name, true)}]`);
     const base = (loc as unknown as { _selector?: string })._selector;
     if (base) options.push(base);
     for (const s of options) {
-      if (!s || await Finder.count(page.locator(s)) !== 1) continue;
-      const handle = await loc.elementHandle();
-      if (!handle) continue;
-      try { if (await page.locator(s).evaluate((el, target) => el === target, handle)) return s; } finally { await handle.dispose(); }
+      if (s && d.ref && await Refs.issue(page.locator(s)) === d.ref) return s;
     }
     return undefined;
+  }
+
+  /** Returns a locator expression that can be reconstructed in another document. */
+  private static async portable(loc: Locator, d: Params): Promise<{ role: string; name: string } | { selector: string } | { text: string } | undefined> {
+    const page = loc.page();
+    if (!d.ref) return;
+    // A strict ref lookup verifies uniqueness and identity together. No element
+    // handles are transferred to the page, including for the exact text check.
+    const info = await Refs.read(loc, ({ elements: [el] }, desc) => {
+      const attrs: string[] = [];
+      for (const key of ['id','data-testid','name']) {
+        const attr = el.getAttribute(key);
+        if (attr) attrs.push('[' + key + '=' + JSON.stringify(attr) + ']');
+      }
+      const isValue = /^(INPUT|TEXTAREA)$/.test(el.tagName) && (el as HTMLInputElement).value === desc.name;
+      const label = desc.text && !(el as HTMLElement).isContentEditable &&
+        !el.closest('input,textarea,select,[role="textbox"]') && !el.querySelector('input,textarea,select,[contenteditable]') &&
+        getComputedStyle(el).cursor === 'pointer' && (el.textContent ?? '').replace(/\s+/g, ' ').trim() === desc.text;
+      return { attrs, isValue, label };
+    }, { name: d.name, text: d.visible && d.text?.length <= 48 && ['div','span','li'].includes(d.tag) ? d.text : undefined });
+    if (!info) return;
+    if (d.role && d.name && !info.isValue) {
+      const role = page.getByRole(d.role as never, { name: d.name, exact: true });
+      if (await Refs.issue(role) === d.ref) return { role: d.role, name: d.name };
+    }
+    for (const selector of info.attrs) {
+      if (await Refs.issue(page.locator(selector)) === d.ref) return { selector };
+    }
+    if (info.label && await Refs.issue(page.getByText(d.text, { exact: true })) === d.ref) return { text: d.text };
   }
 }

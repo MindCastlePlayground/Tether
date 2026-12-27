@@ -1,4 +1,4 @@
 interface:
   display_name: "Tether Browser"
-  short_description: "Use browser tabs and build reusable Playwright scripts"
-  default_prompt: "Use $tether-browser for the requested task. After context loss, resume the current task with trace before acting."
+  short_description: "Operate signed-in tabs and export Playwright scripts"
+  default_prompt: "Use $tether-browser to complete the requested browser task, verify the result and release the session."

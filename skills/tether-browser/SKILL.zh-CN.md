@@ -31,6 +31,10 @@
 
 有 `centerCovered` 时先看 `coveredBy`。需要人工验证时暂停操作该页，说明用户需完成哪一步。用户处理后重新读取页面再继续。
 
+## 扩展开发
+
+- 仅在用户明确要求重载时使用完整模式的 `reload_extension({extensionId})`。普通模式要求目标扩展预先主动接入。见[扩展重载](references/browser.zh-CN.md#扩展重载)。无需页面标识或序号，网页不会自动刷新。
+
 ## 复用和结束
 
 - 用 `execute` [批量执行已知步骤](references/playwright.zh-CN.md)，在需要判断的位置停下。每批占一个 `seq`，有 `more` 时用 `continue:true` 续跑。为填写值指定参数名，调用 `preset({op:"export",taskId})` 前检查 `notPortable`。原始脚本需要明确的 execute 权限。

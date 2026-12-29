@@ -112,6 +112,36 @@ class Sandbox {
     await writeFile(Paths.ExtensionStamp, build);
   }
 
+  async reloadExtension(args) {
+    const id = args?.extensionId;
+    if (Object.keys(args ?? {}).length !== 1 || typeof id !== 'string' || !/^[a-p]{32}$/.test(id)) throw Error('invalid_extension_id');
+    if (id === this.extensionId) throw Error('extension_self_reload');
+    if (!this.context || this.chrome?.exitCode !== null) throw Error('browser_stopped');
+    const manager = await this.context.newPage();
+    try {
+      await manager.goto('chrome://extensions');
+      return await manager.evaluate(async id => {
+        const api = globalThis.chrome.developerPrivate;
+        const find = async () => (await api.getExtensionsInfo({ includeDisabled: true, includeTerminated: true })).find(info => info.id === id);
+        const info = await find();
+        if (!info) throw Error('extension_unknown');
+        if (info.location !== 'UNPACKED' || info.type !== 'EXTENSION') throw Error('extension_not_unpacked');
+        if (info.state !== 'ENABLED') throw Error('extension_not_enabled');
+        const failure = await api.reload(id, { failQuietly: true, populateErrorForUnpacked: true });
+        if (failure) throw Error(`extension_reload_failed: ${failure.error ?? failure.message ?? 'Chrome rejected reload'}`);
+        const end = Date.now() + 10000;
+        while (Date.now() < end) {
+          const current = await find();
+          if (current?.state === 'ENABLED' && current.location === 'UNPACKED' && current.type === 'EXTENSION' && current.version) {
+            return { extensionId: id, reloaded: true, version: current.version };
+          }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        throw Error('extension_reload_timeout');
+      }, id);
+    } finally { await manager.close(); }
+  }
+
   async exec({ command, timeoutMs = Wire.Timeout }) {
     if (typeof command !== 'string' || !command.trim()) throw Error('command_required');
     return new Promise((resolve, reject) => {
@@ -140,6 +170,7 @@ class Sandbox {
   async call(name, args) {
     if (name === Wire.Status) return this.status();
     if (name === Wire.Browser) return this.browser(args.op, args.extensions);
+    if (name === Wire.ReloadExtension) return this.reloadExtension(args);
     if (name === Wire.Exec) return this.exec(args);
     if (name === Wire.Files) return this.files(args);
     if (name === Wire.Tether) return this.client.call(args.method, args.params ?? {});
@@ -176,6 +207,7 @@ class Sandbox {
     return [
       { name: Wire.Status, description: 'Inspect the isolated Messenger browser, extension ID and real Native Messaging bridge.', inputSchema: this.schema() },
       { name: Wire.Browser, description: 'Start, stop, restart or reset the dedicated test browser. Reset deletes only its test profile. Optional extensions lists extra unpacked extension directories inside the sandbox (Tether stays loaded). Pass [] to clear extra extensions. No human approval needed inside this sandbox.', inputSchema: this.schema({ op: { enum: ['start', 'stop', 'restart', 'reset'] }, extensions: { type: 'array', items: str } }, ['op']) },
+      { name: Wire.ReloadExtension, description: 'Reload one enabled extra unpacked extension by ID in the running sandbox browser. Returns its ID, reload confirmation and version. Tether itself cannot be reloaded.', inputSchema: this.schema({ extensionId: { type: 'string', pattern: '^[a-p]{32}$' } }, ['extensionId']) },
       { name: Wire.Exec, description: 'Run bash freely INSIDE the dedicated Docker test sandbox, with Node/Python and test source. No host filesystem or Docker socket is mounted. Output tail 100000 characters; save larger artifacts under /data.', inputSchema: this.schema({ command: str, timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 } }, ['command']) },
       { name: Wire.Files, description: 'Read, write or list files inside the sandbox. /data persists across container restarts.', inputSchema: this.schema({ op: { enum: ['read', 'write', 'list'] }, path: str, content: str }, ['op', 'path']) },
       { name: Wire.Eval, description: 'Execute an async JavaScript function body with Playwright context, browser and chromium. Use return for JSON results. Can operate pages, extension popup/service workers, uploads/downloads/dialogs, screenshots and raw CDP without human intervention. Screenshot via page.screenshot then return base64 or save /data. Browser is dedicated to tests.', inputSchema: this.schema({ code: str }, ['code']) },
@@ -210,10 +242,11 @@ class Sandbox {
           const data = await page.screenshot({ type: 'png', fullPage: args.fullPage ?? false });
           return { content: [{ type: 'image', mimeType: 'image/png', data: data.toString('base64') }] };
         }
-        const run = request.params.name === Wire.Browser
+        const serialized = [Wire.Browser, Wire.ReloadExtension].includes(request.params.name);
+        const run = serialized
           ? this.busy.then(() => this.call(request.params.name, request.params.arguments ?? {}))
           : this.call(request.params.name, request.params.arguments ?? {});
-        if (request.params.name === Wire.Browser) this.busy = run.catch(() => {});
+        if (serialized) this.busy = run.catch(() => {});
         return { content: [{ type: 'text', text: JSON.stringify(await run) }] };
       } catch (error) { return { isError: true, content: [{ type: 'text', text: error.stack ?? error.message }] }; }
     });

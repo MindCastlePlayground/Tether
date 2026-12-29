@@ -2,7 +2,7 @@
 
 [简体中文](playwright.zh-CN.md) · [Tether](../SKILL.md)
 
-Tether MCP lists all 34 tools by default. For short contexts set `BB_MCP_PROFILE=compact` on the MCP process and reconnect to list 18 browser task tools. Authorization rules stay the same.
+Tether MCP lists all 35 tools by default. For short contexts set `BB_MCP_PROFILE=compact` on the MCP process and reconnect to list 18 browser task tools. Authorization rules stay the same. `reload_extension` is available only in the full profile.
 
 ## Explore once
 

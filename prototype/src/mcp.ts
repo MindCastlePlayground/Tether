@@ -12,7 +12,7 @@ import { BridgeClient, ClientError, loadConfig } from "./client.js";
 import { Rpc, NetworkOp, SupportMethod } from "./client-constants.js";
 import { Config } from "./config.js";
 import { Settings } from "./settings.mjs";
-import { Brand, Method, Wake } from "./protocol.js";
+import { Brand, Limit, Method, Wake } from "./protocol.js";
 import { Autostart } from "./autostart.js";
 import { I18n, McpHint, McpText } from "./i18n.js";
 import { BrowserWake } from "./wake.js";
@@ -21,6 +21,7 @@ import { ExecuteSpec } from "./execute.js";
 
 class McpTools {
   static readonly EMPTY = z.object({});
+  static readonly RELOAD_EXTENSION = z.object({ extensionId: z.string().regex(Limit.ExtensionId) }).strict();
   static readonly NOTES = {
     goal: TaskStore.Note.optional(), rules: TaskStore.Note.optional(), next: TaskStore.Note.optional(),
   };
@@ -113,6 +114,7 @@ async function main(): Promise<void> {
     ["navigate", descriptions.navigate, McpTools.NAVIGATE],
     ["capabilities", descriptions.capabilities, McpTools.EMPTY],
     ["availableTabs", descriptions.availableTabs, McpTools.EMPTY],
+    [Method.ReloadExtension, descriptions.reload_extension, McpTools.RELOAD_EXTENSION],
     ["snapshot", McpTools.images ? descriptions.snapshot : McpText.LAYOUT_ONLY[language], McpTools.SNAPSHOT],
     ["locate", descriptions.locate, McpTools.LOCATE],
     [Method.Network, descriptions.network, McpTools.NETWORK],

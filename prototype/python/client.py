@@ -25,8 +25,9 @@ class Rpc:
     NETWORK = "network"
     DIAGNOSE, WAIT, ASSERT, RECORDS, TRACE, PRESET = "diagnose", "wait", "assert", "records", "trace", "preset"
     EXECUTE = "execute"
+    RELOAD_EXTENSION = "reload_extension"
     BUSINESS = ("uploadStart", "uploadChunk", "uploadFinish", "uploadDrop", "downloadStart", "downloadRead", "downloadDrop", "dialog", "popupCandidates", "adoptPopup")
-    METHODS = frozenset(("requestSession", "approvalStatus", "listTabs", "createTab", "closeTab", "release", HTML, "fill", "click", "press", "hover", "navigate", "capabilities", "availableTabs", "snapshot", "locate", NETWORK, DIAGNOSE, WAIT, ASSERT, RECORDS, TRACE, PRESET, EXECUTE) + BUSINESS)
+    METHODS = frozenset(("requestSession", "approvalStatus", "listTabs", "createTab", "closeTab", "release", HTML, "fill", "click", "press", "hover", "navigate", "capabilities", "availableTabs", RELOAD_EXTENSION, "snapshot", "locate", NETWORK, DIAGNOSE, WAIT, ASSERT, RECORDS, TRACE, PRESET, EXECUTE) + BUSINESS)
 
 
 class PinnedContext(ssl.SSLContext):
@@ -162,6 +163,7 @@ class BridgeClient:
         return self.call(Rpc.NETWORK, params)
 
     def diagnose(self): return self.call(Rpc.DIAGNOSE, {})
+    def reload_extension(self, params: dict): return self.call(Rpc.RELOAD_EXTENSION, params)
     def html(self, params: dict): return self.call(Rpc.HTML, params)
     def press(self, params: dict): return self.call("press", params)
     def hover(self, params: dict): return self.call("hover", params)

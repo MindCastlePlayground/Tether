@@ -92,7 +92,7 @@ Broker is managed by default: the policy file is `<runtime>/.local/policy.json`,
 - `id` — unique rule identifier.
 - `client` — `"*"` or a client identity.
 - `origin` — `"*"` or `scheme://host[:port]`; a leading `*.` in the host matches subdomains and the bare domain.
-- `actions` — `session`, `availableTabs`, `observe` (also covers `snapshot` and `locate`), `fill`, `click`, `navigate`, `createTab`, `closeTab`, `execute`, or `"*"`.
+- `actions` — `session`, `availableTabs`, `observe` (also covers `snapshot` and `locate`), `fill`, `click`, `navigate`, `createTab`, `closeTab`, `reload_extension`, `execute`, or `"*"`.
 - `effect` — `allow`, `deny`, or `ask`; `ask` is only valid with `actions: ["session"]`.
 - `default` — `allow` or `deny` when no rule matches.
 
@@ -106,6 +106,8 @@ Broker is managed by default: the policy file is `<runtime>/.local/policy.json`,
   ]
 }
 ```
+
+The `reload_extension` action targets [opted-in extensions](../skills/tether-browser/references/browser.md#extension-reload) and has no page origin. Use `origin: "*"` and optionally restrict the rule by `client`.
 
 Scripts require an explicit `execute` allow rule. The default effect and wildcard allow rules do not grant scripting. Match a specific client and origin when granting script access.
 

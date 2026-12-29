@@ -17,7 +17,7 @@
   "settingsCompact": { "message": "Compact" },
   "settingsFull": { "message": "Full" },
   "settingsCompactCount": { "message": "18 tools" },
-  "settingsFullCount": { "message": "34 tools" },
+  "settingsFullCount": { "message": "35 tools" },
   "settingsCompactHint": { "message": "For short contexts and script replay" },
   "settingsFullHint": { "message": "Includes network, files and diagnostics" },
   "settingsBudget": { "message": "Snapshot limit" },

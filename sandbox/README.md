@@ -8,6 +8,7 @@
 | --- | --- |
 | `sandbox_status` | 查看浏览器状态、扩展 ID、Native Messaging broker 状态和页面 URL。 |
 | `sandbox_browser` | `start`、`stop`、`restart` 或 `reset` 浏览器；可传额外解包扩展目录列表。 |
+| `reload_extension` | 按 ID 重载运行中沙箱里已启用的额外解包扩展。 |
 | `sandbox_exec` | 在容器内运行 Bash 命令，最长 300 秒，输出保留末尾 100,000 字符。 |
 | `sandbox_files` | 在容器内 `read`、`write`、`list` 文件；`/data` 跨容器重启保留。 |
 | `sandbox_eval` | 执行异步 JavaScript，提供 Playwright 的 `context`、`browser`、`chromium`。 |
@@ -26,6 +27,8 @@
 ```
 
 扩展目录必须包含 `manifest.json`。Tether 扩展会继续加载。移除额外扩展时传 `"extensions": []` 并重启。
+
+修改扩展文件后，调用 `reload_extension` 并传入 `{ "extensionId": "扩展的 32 位 ID" }`。成功返回 `{ "extensionId": "…", "reloaded": true, "version": "…" }`。工具拒绝 Tether 本身、未知、禁用及非解包扩展。浏览器须已启动，工具不会启用扩展或刷新网页。
 
 ### 操作真实工具栏弹窗
 

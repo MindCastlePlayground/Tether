@@ -35,7 +35,7 @@ class Options {
     for (const el of document.querySelectorAll('[data-label]')) el.setAttribute('aria-label', this.text(el.dataset.label));
     for (const el of document.querySelectorAll('[data-placeholder]')) el.placeholder = this.text(el.dataset.placeholder);
     for (const tiles of document.querySelectorAll('.tiles')) {
-      for (let i = 0; i < 34; i++) tiles.append(document.createElement('i'));
+      for (let i = 0; i < 35; i++) tiles.append(document.createElement('i'));
     }
     this.reload.addEventListener('click', () => this.request(Msg.Read));
     document.querySelector('#copy').addEventListener('click', () => this.copy());

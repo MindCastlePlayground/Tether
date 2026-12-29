@@ -4,7 +4,7 @@
 
 ## Locate and connect
 
-Use Tether MCP on the configured browser. Discover methods by name because host prefixes vary. Check `capabilities({})` for `browserConnected`, `available`, `snapshotViews` and `policy`. The compact profile omits tools including `html`, `createTab`, `dialog` and `network`. Use the methods actually exposed by the host.
+Use Tether MCP on the configured browser. Discover methods by name because host prefixes vary. Check `capabilities({})` for `browserConnected`, `available`, `snapshotViews` and `policy`. The compact profile omits tools including `html`, `createTab`, `dialog`, `network` and `reload_extension`. Use the methods actually exposed by the host.
 
 If setup is missing, check [installation](install.md) and the installed skill's `installation.json` for `runtime`, `mcpCommand` and `configFile`. For connection issues, see [setup](setup.md). MCP can start Broker on demand. If the user wants it stopped, keep to offline checks and use `BB_BROKER_AUTOSTART=0` for the launcher. [SDK examples](sdk.md) cover hosts without MCP and user-requested code.
 
@@ -110,7 +110,16 @@ If a person needs to sign in, confirm a passkey or clear a challenge, tell them 
 | `navigate` | `{sessionId,pageId,seq,url}` | Navigate the authorized page to HTTP(S) |
 | `createTab` | `{sessionId,seq,url?}` | Add a task page; returns `pageId` |
 | `closeTab` | `{sessionId,pageId,seq}` | Close a page created by this session |
+| `reload_extension` | `{extensionId}` | Reload an opted-in extension on explicit request; full profile only |
 | `release` | `{sessionId,seq}` | End authorization without closing retained pages |
+
+## Extension reload
+
+In normal mode, use `reload_extension({extensionId})` only for an explicit user request and a target that has opted in. Use the 32-character lowercase Chrome extension ID (letters a–p). No `sessionId`, `pageId` or `seq` is needed. Reloading does not refresh web pages.
+
+Enable the helper only in development builds. Copy `tether-reload.js` from the installed Tether extension directory beside the target's background script. This installed file is already bound to that Tether installation's ID. Add `import './tether-reload.js'` at the top level of a module MV3 service worker, or `importScripts('./tether-reload.js')` for a classic worker. If the manifest already defines `externally_connectable`, keep its rules and add the local Tether ID to `ids`. If copying the source template instead, replace `YOUR_TETHER_ID` with the actual Tether ID. The helper accepts only the specified Tether installation. Manually reload the target once on the browser's extension management page to activate it.
+
+Success returns `{extensionId,reloaded:true,version}`. `extension_unavailable` covers a target that is not integrated, disabled or missing. `extension_reload_unconfirmed` means the acknowledgement was missing or the new worker did not respond in time, so inspect the target before retrying. `extension_self_reload` rejects reloading Tether itself. The independent Messenger sandbox's same-named tool also supports enabled extra unpacked extensions without integration.
 
 ## Finish or recover
 

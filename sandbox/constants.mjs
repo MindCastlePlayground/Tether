@@ -9,9 +9,10 @@ export class Paths {
 export class Wire {
   static Port = 18780;
   static Url = 'http://127.0.0.1:18780/mcp';
-  static Version = '3.7.0';
+  static Version = '3.8.0';
   static Status = 'sandbox_status';
   static Browser = 'sandbox_browser';
+  static ReloadExtension = 'reload_extension';
   static Exec = 'sandbox_exec';
   static Files = 'sandbox_files';
   static Eval = 'sandbox_eval';

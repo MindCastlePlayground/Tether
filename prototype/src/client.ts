@@ -50,6 +50,7 @@ export class BridgeClient {
   close():void{this.ws?.close();}
   requestSession(p:{mode:'newGroup'|'attachExisting';url?:string;tabId?:number;groupName?:string;goal?:string;rules?:string;next?:string}){return this.call('requestSession',p);}
   availableTabs(){return this.call('availableTabs',{});}
+  reloadExtension(p:{extensionId:string}){return this.call(Rpc.RELOAD_EXTENSION,p);}
   approvalStatus(p:{pendingId:string}){return this.call('approvalStatus',p);}
   listTabs(p:{sessionId:string}){return this.call('listTabs',p);}
   createTab(p:{sessionId:string;seq:number;url?:string}){return this.call('createTab',p);}

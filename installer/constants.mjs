@@ -183,10 +183,12 @@ export class Install {
   static MARKER = '.tether-install.json';
   static KEY = '.local/extension-public.json';
   static MANIFEST = 'extension/manifest.json';
+  static RELOAD_HELPER = 'extension/tether-reload.js';
+  static RELOAD_ID = 'YOUR_TETHER_ID';
   static ANCHOR = '【选择此目录加载Tether扩展】.txt';
   static LOCATION = 'installation.json';
   static EXTENSION_LOCATION = 'extension-location.json';
-  static VERSION = '3.7.0';
+  static VERSION = '3.8.0';
   static RETRIES = 5;
   static RETRY_MS = 2000;
   static SERVER = 'tether';
@@ -218,6 +220,6 @@ export class Policy {
   static FLAGS = ['first'];
   static EFFECTS = [Policy.ALLOW, Policy.DENY, Policy.ASK];
   static DEFAULTS = [Policy.ALLOW, Policy.DENY];
-  static ACTIONS = [Policy.SESSION, 'availableTabs', 'observe', 'fill', 'click', 'navigate', 'createTab', 'closeTab', 'execute'];
+  static ACTIONS = [Policy.SESSION, 'availableTabs', 'observe', 'fill', 'click', 'navigate', 'createTab', 'closeTab', 'execute', 'reload_extension'];
   static FALLBACK = { [Policy.KEY.VERSION]: Policy.VERSION, [Policy.KEY.DEFAULT]: Policy.ALLOW, [Policy.KEY.RULES]: [] };
 }

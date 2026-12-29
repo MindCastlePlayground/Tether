@@ -400,9 +400,15 @@ test('force replaces Codex tables and nested env while retaining other servers a
 test('extension sync remembers location, copies runtime identity and rejects runtime overlap', () => {
   const root = Fixture.root(), runtime = path.join(root, 'runtime'), ext = path.join(root, '外置 extension');
   Files.write(path.join(runtime, Install.MANIFEST), JSON.stringify({ key: 'stable', version: '1' }));
+  const id = 'abcdefghijklmnop'.repeat(2);
+  Files.write(path.join(runtime, Install.KEY), JSON.stringify({ id, key: 'stable' }));
+  const template = fs.readFileSync(new URL('../prototype/extension/tether-reload.js', import.meta.url), 'utf8');
+  Files.write(path.join(runtime, Install.RELOAD_HELPER), template);
   const settingsFile = path.join(root, 'my-settings.json');
   Runtime.sync(runtime, { 'extension-dir': ext, settingsFile });
   assert.equal(Cli.extension(runtime, {}), ext);
+  assert.ok(template.includes(Install.RELOAD_ID));
+  assert.equal(Files.read(path.join(ext, 'tether-reload.js')), template.replace(Install.RELOAD_ID, id));
   Files.write(path.join(runtime, Install.MANIFEST), JSON.stringify({ key: 'stable', version: '2' }));
   Runtime.sync(runtime, { upgrade: true });
   assert.equal(Files.json(path.join(runtime, Install.EXTENSION_LOCATION)).settingsFile, settingsFile);

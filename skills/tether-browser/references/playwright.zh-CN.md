@@ -2,7 +2,7 @@
 
 [English](playwright.md) · [Tether](../SKILL.zh-CN.md)
 
-Tether MCP 默认提供全部 34 个工具。短上下文模型可在 MCP 进程设置 `BB_MCP_PROFILE=compact`，重连后只列出 18 个浏览器任务工具。授权规则保持不变。
+Tether MCP 默认提供全部 35 个工具。短上下文模型可在 MCP 进程设置 `BB_MCP_PROFILE=compact`，重连后只列出 18 个浏览器任务工具。授权规则保持不变。`reload_extension` 仅在完整模式提供。
 
 ## 探索一次
 

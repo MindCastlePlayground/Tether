@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { ExtensionController } from '../extension/controller.js';
 import { Broker, BrowserAction, Failure, GuideMark, GuideStep, Limits, NativeStatus, PolicySummary, PopupMessage, SetupGuide, Storage, Wire } from '../extension/protocol.js';
 
@@ -65,6 +66,56 @@ class FakeChrome {
 }
 
 const clientA = 'client-alpha-0001';
+test('only the paired Tether can reload the probed instance, with one request for concurrent calls', async () => {
+  const api = new FakeChrome();
+  const controller = new ExtensionController(api);
+  const extensionId = 'b'.repeat(32);
+  api.runtime.id = 'a'.repeat(32);
+  const source = readFileSync(new URL('../extension/tether-reload.js', import.meta.url), 'utf8')
+    .replace('YOUR_TETHER_ID', api.runtime.id);
+  let listener, reloads = 0, requests = 0;
+  function boot() {
+    const runtime = {
+      onMessageExternal: { addListener(fn) { listener = fn; } },
+      getManifest: () => ({ version: '1.0' }),
+      reload() { reloads++; boot(); },
+    };
+    runInNewContext(source, { chrome: { runtime }, crypto, setTimeout });
+  }
+  boot();
+  api.runtime.sendMessage = async (id, message) => {
+    assert.equal(id, extensionId);
+    let reply;
+    listener(message, { id: 'c'.repeat(32) }, () => assert.fail('unexpected sender accepted'));
+    if (message.instance) {
+      requests++;
+      listener({ ...message, instance: 'stale' }, api.runtime, () => assert.fail('stale instance accepted'));
+    }
+    listener(message, api.runtime, value => { reply = value; });
+    return reply;
+  };
+  const run = () => controller.dispatch(Wire.ReloadExtension, { clientId: clientA, extensionId });
+  const results = await Promise.all([run(), run()]);
+  assert.deepEqual(results[0], { extensionId, reloaded: true, version: '1.0' });
+  assert.deepEqual(results[0], results[1]);
+  assert.equal(requests, 1);
+  assert.equal(reloads, 1);
+});
+
+test('reload rejects invalid, self, unreachable and unconfirmed targets', async () => {
+  const api = new FakeChrome();
+  const controller = new ExtensionController(api);
+  api.runtime.id = 'a'.repeat(32);
+  const run = extensionId => controller.dispatch(Wire.ReloadExtension, { clientId: clientA, extensionId });
+  const id = 'b'.repeat(32);
+  await assert.rejects(run('x'.repeat(32)), /invalid_request/);
+  await assert.rejects(run(api.runtime.id), /extension_self_reload/);
+  api.runtime.sendMessage = async () => { throw Error('no receiver'); };
+  await assert.rejects(run(id), /extension_unavailable/);
+  api.runtime.sendMessage = async (_, m) => ({ type: m.type, instance: crypto.randomUUID(), version: '1' });
+  await assert.rejects(run(id), /extension_reload_unconfirmed/);
+});
+
 test('native disconnect consumes lastError synchronously and exposes recovery status', async () => {
   const api = new FakeChrome();
   let reads = 0;

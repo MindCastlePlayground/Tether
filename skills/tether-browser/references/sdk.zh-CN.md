@@ -55,6 +55,18 @@ class Task {
 
 直接操作和回放均不主动激活标签页。对会弹出新页的链接，先核对 HTTP(S) 目标地址，再用 `createTab` 在后台打开。iframe 控件可使用 `frame=iframe#vendor >> input[name=company]`；返回引用保留对应框架的文档作用域，元素被替换后失效。
 
+## 扩展重载
+
+用户明确要求重载时，用 32 位 Chrome 扩展 ID 调用已接入的目标。无需页面授权或序号。接入方式和结果代码见[扩展重载](browser.zh-CN.md#扩展重载)。
+
+```js
+const result = await client.reloadExtension({ extensionId });
+```
+
+```python
+result = client.reload_extension({'extensionId': extension_id})
+```
+
 ## 网络流量检查
 
 使用 MCP 的 `network` 工具、Node 的 `client.network(params)`，或 Python 的 `client.network(params)` / `client.call('network', params)`。所有操作均需已授权的 `sessionId` 和 `pageId`，沿用 `observe` 策略，无需 `seq`。先开始监听，再刷新页面或触发目标请求；开始前的历史流量需重新触发。

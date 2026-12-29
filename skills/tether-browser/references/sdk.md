@@ -55,6 +55,18 @@ If a release error follows a task failure, retain both in the diagnostic result 
 
 Direct and replayed interactions leave tab selection to the browser. For a link that opens a popup, use its verified HTTP(S) destination with `createTab` to open it in the background. Frame controls accept `frame=iframe#vendor >> input[name=company]`; returned refs keep the frame document scope and expire when the element is replaced.
 
+## Extension reload
+
+For an explicitly requested reload, call the opted-in extension by its 32-letter Chrome ID. No page grant or sequence is needed. See [extension reload](browser.md#extension-reload) for integration and outcome codes.
+
+```js
+const result = await client.reloadExtension({ extensionId });
+```
+
+```python
+result = client.reload_extension({'extensionId': extension_id})
+```
+
 ## Network inspection
 
 Use the MCP `network` tool, Node `client.network(params)`, or Python `client.network(params)` / `client.call('network', params)`. All operations require the same authorized `sessionId` and `pageId` and use the `observe` policy. No `seq` is required. Start before reloading or triggering the requests you want to inspect; earlier traffic cannot be reconstructed.

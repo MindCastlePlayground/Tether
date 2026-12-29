@@ -13,6 +13,7 @@ export class Wire {
   static Navigate = 'navigate';
   static Capabilities = 'capabilities';
   static AvailableTabs = 'availableTabs';
+  static ReloadExtension = 'reload_extension';
   static Attach = 'cdpAttach';
   static Cdp = 'cdp';
   static Detach = 'cdpDetach';
@@ -158,6 +159,9 @@ export class PolicySummary {
 }
 
 export class Failure {
+  static ExtensionUnavailable = 'extension_unavailable';
+  static ExtensionUnconfirmed = 'extension_reload_unconfirmed';
+  static ExtensionSelf = 'extension_self_reload';
   static Payload = 'payload_too_large';
   static ImageTimeout = 'image_timeout';
   static Invalid = 'invalid_request';
@@ -234,6 +238,7 @@ export class Diagnostics {
 }
 
 export class Limits {
+  static ExtensionId = /^[a-p]{32}$/;
   static MaxBytes = 512 * 1024;
   static PendingMs = 120_000;
   static LeaseMs = 15_000;

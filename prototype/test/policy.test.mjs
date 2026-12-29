@@ -40,6 +40,20 @@ test('ask only for exactly session; broken JSON fails closed and recovers',()=>{
  writeFileSync(file,'{');assert.throws(()=>p.check('script',null,null),new RegExp(K.Invalid));
  put([{...rule,origin:K.Any,actions:[Action.Session],effect:Effect.Ask}]);assert.equal(p.check('script',Action.Session,null),Effect.Ask);
 });
+test('extension reload is a policy action without a page grant and accepts only a target ID', async () => {
+  const broker = new Broker({ policyFile: file });
+  const extensionId = 'a'.repeat(32);
+  const call = params => broker.handle('script', { jsonrpc: Wire.Version, id: 1, method: Method.ReloadExtension, params });
+  const sent = [];
+  broker.forward = async (method, params) => sent.push({ method, params });
+  put([{ ...rule, origin: K.Any, actions: [Action.ReloadExtension] }]);
+  await assert.rejects(call({ extensionId }), /policy_denied/);
+  put([]);
+  await assert.rejects(call({ extensionId: 'invalid' }), /invalid_params/);
+  await assert.rejects(call({ extensionId, code: 'unexpected' }), /invalid_params/);
+  await call({ extensionId });
+  assert.deepEqual(sent, [{ method: 'reload_extension', params: { extensionId, clientId: 'script' } }]);
+});
 test('broker mock host gets ask; denial does not consume sequence; invalid policy rejects nonactions',async()=>{
  put([{...rule,origin:K.Any,actions:[Action.Session],effect:Effect.Ask},rule]);
  const cfg=Config.load('.local/broker.json');cfg.port=18449;cfg.policyFile=file;

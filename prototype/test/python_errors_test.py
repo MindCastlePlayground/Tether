@@ -34,6 +34,15 @@ class ErrorTests(unittest.TestCase):
             self.client().open()
         self.assertEqual(result.exception.code, "invalidConfig")
 
+    def test_reload_extension(self):
+        client = self.client()
+        params = {"extensionId": "a" * 32}
+        client.ws = Peer()
+        with self.assertRaisesRegex(ClientError, "page_forbidden"):
+            client.reload_extension(params)
+        self.assertEqual(client.ws.request["method"], "reload_extension")
+        self.assertEqual(client.ws.request["params"], params)
+
     def test_sent_timeout_has_unknown_outcome(self):
         client = self.client()
         client.ws = Peer()

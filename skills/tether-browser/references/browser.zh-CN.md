@@ -4,7 +4,7 @@
 
 ## 定位并连接
 
-通过已配置的 Tether MCP 连接浏览器。不同宿主的工具前缀可能不同，按方法名查找。用 `capabilities({})` 查看 `browserConnected`、`available`、`snapshotViews` 和 `policy`。精简模式省略了 `html`、`createTab`、`dialog`、`network` 等工具，以宿主实际列出的方法为准。
+通过已配置的 Tether MCP 连接浏览器。不同宿主的工具前缀可能不同，按方法名查找。用 `capabilities({})` 查看 `browserConnected`、`available`、`snapshotViews` 和 `policy`。精简模式省略了 `html`、`createTab`、`dialog`、`network`、`reload_extension` 等工具，以宿主实际列出的方法为准。
 
 缺少配置时查看[安装说明](install.zh-CN.md)，从已安装技能的 `installation.json` 获取 `runtime`、`mcpCommand` 和 `configFile`。连接故障见[设置与排错](setup.zh-CN.md)。MCP 可按需启动 Broker。用户要求保持停止时只做离线检查，为启动器设置 `BB_BROKER_AUTOSTART=0`。宿主缺少 MCP 或用户要求编写代码时参阅 [SDK 示例](sdk.zh-CN.md)。
 
@@ -110,7 +110,16 @@
 | `navigate` | `{sessionId,pageId,seq,url}` | 将已授权页面导航到 HTTP(S) 地址 |
 | `createTab` | `{sessionId,seq,url?}` | 添加任务页面；返回 `pageId` |
 | `closeTab` | `{sessionId,pageId,seq}` | 关闭由本会话创建的页面 |
+| `reload_extension` | `{extensionId}` | 按明确请求重载已接入的扩展，仅完整模式提供 |
 | `release` | `{sessionId,seq}` | 结束授权，但不关闭保留的页面 |
+
+## 扩展重载
+
+普通模式下，仅在用户明确要求且目标扩展已主动接入时使用 `reload_extension({extensionId})`。使用 32 位小写 Chrome 扩展 ID（字母 a–p）。无需 `sessionId`、`pageId` 或 `seq`，重载不会自动刷新网页。
+
+建议仅在开发版接入。从已安装的 Tether 扩展目录复制 `tether-reload.js` 到目标后台脚本所在目录。安装后的文件已绑定本次安装的 Tether ID。在 MV3 module service worker 顶层加入 `import './tether-reload.js'`，经典 worker 使用 `importScripts('./tether-reload.js')`。若清单已有 `externally_connectable`，保留原规则并将本机 Tether ID 加入 `ids`。直接复制源码模板时，将 `YOUR_TETHER_ID` 替换为实际 Tether ID。该脚本只接受指定 Tether 的请求。首次接入后，在浏览器扩展管理页手动重载目标一次。
+
+成功返回 `{extensionId,reloaded:true,version}`。未接入、禁用或不存在时返回 `extension_unavailable`。`extension_reload_unconfirmed` 表示未收到有效确认或等待超时，先检查目标再决定是否重试。重载 Tether 自身会返回 `extension_self_reload`。信使独立沙箱的同名工具还支持重载已启用的额外解包扩展，无需接入。
 
 ## 完成或恢复
 

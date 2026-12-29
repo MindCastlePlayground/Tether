@@ -230,6 +230,9 @@ export class Broker {
     }
     if(msg.method===Method.Capabilities)return {prototype:'M0',version:Brand.Version,browserConnected:!!this.host,engine:'playwright-core-1.64.0',snapshotViews:['text','layout','vision'],available:[...PUBLIC,...Support.Methods],locators:['ref','selector','role','text','xpath-text-rewrite','actionable-ancestor'],unsupported:['rawCDP'],policy:this.policy.summary()};
     if(BusinessApi.Names.includes(msg.method))BusinessApi.valid(msg.method,msg.params);
+    if (msg.method === Method.ReloadExtension && (Object.keys(msg.params).length !== 1 ||
+        typeof msg.params.extensionId !== 'string' || !Limit.ExtensionId.test(msg.params.extensionId)))
+      throw Error('invalid_params');
     const params:Params={...msg.params,clientId};
     if (msg.method === Method.Request) SessionTasks.notes(params);
     const batch = msg.method === Method.Execute && (params.steps !== undefined || params.continue !== undefined);

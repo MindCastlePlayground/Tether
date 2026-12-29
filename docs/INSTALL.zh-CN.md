@@ -92,7 +92,7 @@ Broker 默认由策略托管：策略文件为 `<runtime>/.local/policy.json`，
 - `id` — 规则唯一标识。
 - `client` — `"*"` 或客户端身份。
 - `origin` — `"*"` 或 `scheme://host[:port]`；host 前导 `*.` 匹配子域和裸域。
-- `actions` — `session`、`availableTabs`、`observe`（同时覆盖 `snapshot` 与 `locate`）、`fill`、`click`、`navigate`、`createTab`、`closeTab`、`execute` 或 `"*"`。
+- `actions` — `session`、`availableTabs`、`observe`（同时覆盖 `snapshot` 与 `locate`）、`fill`、`click`、`navigate`、`createTab`、`closeTab`、`reload_extension`、`execute` 或 `"*"`。
 - `effect` — `allow`、`deny` 或 `ask`；`ask` 仅适用于 `actions: ["session"]`。
 - `default` — 无规则匹配时为 `allow` 或 `deny`。
 
@@ -106,6 +106,8 @@ Broker 默认由策略托管：策略文件为 `<runtime>/.local/policy.json`，
   ]
 }
 ```
+
+`reload_extension` 作用于[已接入的扩展](../skills/tether-browser/references/browser.zh-CN.md#扩展重载)，没有网页来源。为它配置规则时使用 `origin: "*"`，可用 `client` 限定调用方。
 
 `execute` 需要明确写出该动作的 allow 规则。默认效果和动作通配符放行均不授予脚本权限。授权时可限定客户端和站点来源。
 

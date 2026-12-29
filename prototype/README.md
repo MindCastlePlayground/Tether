@@ -45,6 +45,10 @@ To use an existing page, call `availableTabs({})`, then `requestSession({mode:"a
 
 Existing tabs keep their URL, group, and title; release leaves them open. A supplied `groupName` applies only to Tether-created task groups, including a separate task group created later by `createTab` in an attached session.
 
+## Reload a development extension
+
+In the full profile, call `reload_extension({extensionId})` for an [opted-in development extension](../skills/tether-browser/references/browser.md#extension-reload). Only the target ID is required. This operation is independent of page sessions. Tether waits for a new worker to respond and returns the ID and version.
+
 ## SDK use
 
 The Node SDK is exported from `dist/client.js`:
@@ -92,4 +96,4 @@ File operations are page-scoped and use increasing `seq` values. Upload through 
 
 ## Troubleshooting
 
-The popup displays Broker connection state and a recovery hint. Check that the extension and runtime use matching configuration, certificates, and pin; keep the browser extension and runtime upgraded together. See [installation verification](../docs/INSTALL-VERIFICATION.md) and [v3.7.0 release notes](../docs/RELEASE-v3.7.0.md) for version-specific results.
+The popup displays Broker connection state and a recovery hint. Check that the extension and runtime use matching configuration, certificates, and pin; keep the browser extension and runtime upgraded together. See [installation verification](../docs/INSTALL-VERIFICATION.md) and [v3.8.0 release notes](../docs/RELEASE-v3.8.0.md) for version-specific results.

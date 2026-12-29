@@ -36,6 +36,10 @@ Only for `pending`, request popup approval and poll `approvalStatus({pendingId})
 
 If `centerCovered`, inspect `coveredBy`. Pause for human verification, tell the user which step needs them, then re-read the page before continuing.
 
+## Extension development
+
+- Use full-profile `reload_extension({extensionId})` only when the user explicitly requests a reload. Normal mode requires the target extension to opt in. See [extension reload](references/browser.md#extension-reload). No page IDs or sequence are needed, and web pages do not refresh automatically.
+
 ## Reuse and finish
 
 - [Batch known steps](references/playwright.md) with `execute` up to the next decision. Use one `seq` per batch and `continue:true` for `more`. Name fill inputs. Check `notPortable` before `preset({op:"export",taskId})`. Raw scripts require explicit execute permission.

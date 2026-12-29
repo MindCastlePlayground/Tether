@@ -210,6 +210,13 @@ export class Runtime {
   static sync(root, options) {
     const dest = Runtime.location(root, options);
     const source = path.join(root, 'extension');
+    const helper = path.join(root, Install.RELOAD_HELPER);
+    const template = Files.read(helper);
+    if (template.includes(Install.RELOAD_ID)) {
+      const { id } = Files.json(path.join(root, Install.KEY));
+      if (typeof id !== 'string' || !/^[a-p]{32}$/.test(id)) throw Error('invalid_tether_extension_id');
+      fs.writeFileSync(helper, template.replace(Install.RELOAD_ID, id));
+    }
     if (path.resolve(dest).toLowerCase() !== path.resolve(source).toLowerCase()) Files.tree(source, dest, Boolean(options[InstallOption.FORCE] || options[InstallOption.UPGRADE]));
     const location = path.join(root, Install.EXTENSION_LOCATION);
     const settingsFile = Object.hasOwn(options, 'settingsFile') ? options.settingsFile

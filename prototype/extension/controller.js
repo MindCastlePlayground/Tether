@@ -3,6 +3,7 @@ import { Locale, Text } from './i18n.js';
 import { NetworkCapture } from './network.js';
 import { viewportJpeg } from './viewport-image.js';
 import { SettingsBridge } from './settings-bridge.js';
+import { ExtensionReload } from './extension-reload.js';
 
 export class ExtensionController {
   constructor(api = globalThis.chrome, clock = () => Date.now(), userAgent = () => globalThis.navigator.userAgent) {
@@ -42,6 +43,7 @@ export class ExtensionController {
     this.locale = new Locale(api);
     this.network = new NetworkCapture(api);
     this.settings = new SettingsBridge(api.runtime, () => this.port);
+    this.reloads = new ExtensionReload(api.runtime);
   }
 
   start() {
@@ -250,6 +252,10 @@ export class ExtensionController {
   async dispatch(method, p) {
     if (method === Wire.SessionRequest) return this.requestSession(p);
     if (method === Wire.ApprovalStatus) return this.approvalStatus(p);
+    if (method === Wire.ReloadExtension) {
+      this.client(p);
+      return this.reloads.run(p.extensionId);
+    }
     if (method === Wire.AvailableTabs) {
       this.client(p);
       await this.ready;
@@ -262,7 +268,7 @@ export class ExtensionController {
     if (method === Wire.Capabilities) {
       const manifest = this.api.runtime.getManifest?.();
       return { version: manifest?.version ?? '', build: manifest?.version_name ?? null,
-        methods: [Wire.SessionRequest, Wire.ApprovalStatus, Wire.ListTabs, Wire.AvailableTabs, Wire.CreateTab, Wire.CloseTab,
+        methods: [Wire.SessionRequest, Wire.ApprovalStatus, Wire.ListTabs, Wire.AvailableTabs, Wire.ReloadExtension, Wire.CreateTab, Wire.CloseTab,
           Wire.Release, Wire.Navigate, Wire.Network, Wire.Dialog, Wire.PopupCandidates, Wire.AdoptPopup] };
     }
     if (method === Wire.Heartbeat) {

@@ -17,7 +17,7 @@
   "settingsCompact": { "message": "精简模式" },
   "settingsFull": { "message": "完整模式" },
   "settingsCompactCount": { "message": "18 个工具" },
-  "settingsFullCount": { "message": "34 个工具" },
+  "settingsFullCount": { "message": "35 个工具" },
   "settingsCompactHint": { "message": "适合短上下文模型与脚本回放" },
   "settingsFullHint": { "message": "包含网络检查、文件操作与诊断" },
   "settingsBudget": { "message": "快照长度上限" },

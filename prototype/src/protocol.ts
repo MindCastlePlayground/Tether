@@ -1,6 +1,6 @@
 export class Brand {
   static readonly Name = 'tether';
-  static readonly Version = '3.7.0';
+  static readonly Version = '3.8.0';
 }
 export class NativeStatus {
   static readonly Type = 'native.status';
@@ -20,7 +20,7 @@ export class NativeStatus {
 }
 export enum Action {
   Session='session', Available='availableTabs', Observe='observe', Fill='fill', Click='click',
-  Navigate='navigate', Create='createTab', Close='closeTab', Execute='execute'
+  Navigate='navigate', Create='createTab', Close='closeTab', Execute='execute', ReloadExtension='reload_extension'
 }
 export enum Effect { Allow='allow', Deny='deny', Ask='ask' }
 export class PolicyKey {
@@ -36,9 +36,10 @@ export enum Method {
   Close = 'closeTab', Release = 'release', Html = 'html', Fill = 'fill', Click = 'click', Press = 'press', Hover = 'hover',
   Navigate = 'navigate', Capabilities = 'capabilities', Attach = 'cdpAttach', CDP = 'cdp',
   Detach = 'cdpDetach', Event = 'cdpEvent', Heartbeat = 'heartbeat', Lost = 'clientLost', Available = 'availableTabs',
-  Snapshot = 'snapshot', Locate = 'locate', Network = 'network', Execute = 'execute'
+  Snapshot = 'snapshot', Locate = 'locate', Network = 'network', Execute = 'execute', ReloadExtension = 'reload_extension'
 }
 export class Limit {
+  static readonly ExtensionId = /^[a-p]{32}$/;
   static readonly Payload = 'payload_too_large';
   static readonly Frame = 512 * 1024;
   static readonly Wait = 20_000;
@@ -60,7 +61,7 @@ export class Wire {
 export type Params = Record<string, any>;
 export interface RPC { jsonrpc: string; id?: string | number; method?: string; params?: Params; result?: any; error?: {code:number;message:string}; }
 export type Forward = (method: string, params: Params) => Promise<any>;
-export const PUBLIC = new Set<string>([Method.Request,Method.Status,Method.Tabs,Method.Create,Method.Close,Method.Release,Method.Html,Method.Fill,Method.Click,Method.Press,Method.Hover,Method.Navigate,Method.Capabilities,Method.Available,Method.Snapshot,Method.Locate,Method.Network,Method.Execute]);
+export const PUBLIC = new Set<string>([Method.Request,Method.Status,Method.Tabs,Method.Create,Method.Close,Method.Release,Method.Html,Method.Fill,Method.Click,Method.Press,Method.Hover,Method.Navigate,Method.Capabilities,Method.Available,Method.Snapshot,Method.Locate,Method.Network,Method.Execute,Method.ReloadExtension]);
 export const WRITES = new Set<string>([Method.Create,Method.Close,Method.Release,Method.Fill,Method.Click,Method.Press,Method.Hover,Method.Navigate,Method.Execute]);
 export class Autostart {
   static readonly Client = 'BB_CLIENT_CONFIG';

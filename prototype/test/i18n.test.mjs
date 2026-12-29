@@ -6,7 +6,7 @@ import { Locale, Text } from "../extension/i18n.js";
 import { NativeStatus } from "../extension/protocol.js";
 
 const toolNames = [
-  "requestSession", "approvalStatus", "listTabs", "createTab", "closeTab", "release",
+  "requestSession", "approvalStatus", "listTabs", "createTab", "closeTab", "release", "reload_extension",
   "html", "fill", "click", "press", "hover", "navigate", "capabilities", "availableTabs", "snapshot", "locate", "execute", "network", "diagnose", "wait", "assert", "records", "trace", "preset",
 ];
 

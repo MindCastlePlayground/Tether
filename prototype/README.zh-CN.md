@@ -45,6 +45,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/register.ps1
 
 现有标签页保留 URL、组和标题，释放会话后仍然打开。`groupName` 仅用于 Tether 新建的任务组，包括接管会话稍后通过 `createTab` 创建的独立任务组。
 
+## 重载开发扩展
+
+完整模式下，调用 `reload_extension({extensionId})` 重载[已接入的开发扩展](../skills/tether-browser/references/browser.zh-CN.md#扩展重载)。这是独立于页面会话的操作，只需目标扩展 ID。Tether 等待新后台实例响应，返回 ID 和版本号。
+
 ## SDK 使用
 
 Node SDK 从 `dist/client.js` 导入：
@@ -92,4 +96,4 @@ try {
 
 ## 故障排查
 
-弹窗会显示 Broker 连接状态和恢复提示。检查扩展与 runtime 是否使用匹配的配置、证书和 pin；升级时应同时更新浏览器扩展和 runtime。各版本结果见[安装验收记录](../docs/INSTALL-VERIFICATION.zh-CN.md)和 [v3.7.0 发布说明](../docs/RELEASE-v3.7.0.zh-CN.md)。
+弹窗会显示 Broker 连接状态和恢复提示。检查扩展与 runtime 是否使用匹配的配置、证书和 pin；升级时应同时更新浏览器扩展和 runtime。各版本结果见[安装验收记录](../docs/INSTALL-VERIFICATION.zh-CN.md)和 [v3.8.0 发布说明](../docs/RELEASE-v3.8.0.zh-CN.md)。

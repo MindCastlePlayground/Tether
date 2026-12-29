@@ -31,6 +31,7 @@ export class McpText {
       navigate: "Navigate a session page",
       capabilities: "Get supported bridge capabilities",
       availableTabs: "List existing HTTP(S) tabs when automatic access is enabled",
+      reload_extension: "Reload one opted-in development extension by ID and wait for its new worker. Requires tether-reload.js in the target. No page session or tab refresh.",
     },
     "zh-CN": {
       requestSession: "新建 newGroup 或凭 tabId 接管 attachExisting。授权后返回 taskId，可保存 goal、rules、next。",
@@ -54,6 +55,7 @@ export class McpText {
       navigate: "导航会话中的页面",
       capabilities: "获取桥接支持的功能",
       availableTabs: "启用自动访问时列出已有的 HTTP(S) 标签页",
+      reload_extension: "按 ID 重载已接入 tether-reload.js 的开发扩展，等待新后台实例响应。无需页面会话，保留当前网页。",
     },
   } as const;
 }

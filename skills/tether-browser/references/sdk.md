@@ -149,15 +149,50 @@ async function uploadScreenshot(sessionId, pageId, path) {
 
 Choose a selector for one enabled file input. Hidden inputs work too. The script sends the filename, type and chunks. Specify `mimeType` if needed. The helper recognizes PNG, JPEG and WebP by extension. Continue writing at the returned `nextSeq`. Check the attachment in the page and verify submission separately. If the top-level origin changes during transfer, check the destination and grant again.
 
+## Directory uploads and image paste
+
+Save the following as `transfer.mjs` in the runtime directory and use an automatically approved session. Arguments are the operation, `sessionId`, `pageId`, local path and optional selector. Keep the original MCP connection open and pause other writes.
+
+```js
+import { BridgeClient, loadConfig } from './dist/client.js';
+
+const [op, sessionId, pageId, path, selector] = process.argv.slice(2);
+if (!['directory', 'paste'].includes(op) || !sessionId || !pageId || !path ||
+    (op === 'directory' && !selector)) {
+  throw new Error('Usage: node transfer.mjs directory|paste sessionId pageId path [selector]');
+}
+const client = new BridgeClient(await loadConfig('.local/agent.json'));
+try {
+  const { nextSeq: seq } = await client.listTabs({ sessionId });
+  const args = { sessionId, pageId, seq, path, selector };
+  const result = op === 'directory'
+    ? await client.uploadDirectory(args)
+    : await client.pasteImage(args);
+  console.log(result);
+} finally {
+  client.close();
+}
+```
+
+```sh
+node transfer.mjs directory SESSION_ID PAGE_ID ./root 'input[type=file][webkitdirectory]'
+node transfer.mjs paste SESSION_ID PAGE_ID ./image.png
+node transfer.mjs paste SESSION_ID PAGE_ID ./image.png '#editor'
+```
+
+`uploadDirectory` recursively reads a nonempty directory and preserves `webkitRelativePath` including the root name. It targets one enabled `input[type=file][webkitdirectory]`, including hidden controls. The selector can also target the associated `label` or a component such as `.folder-selector` containing a single directory input. Symbolic links are rejected. Limits are 128 files, 512 characters per relative path, 16 MiB per file and 32 MiB total.
+
+`pasteImage` accepts an optional `mimeType`. A selector targets an element. Without one, paste goes to the current focus or document body. The synthetic paste event bubbles to document and window. Applications can read the image through `clipboardData.files` or `items`. The system clipboard stays unchanged and `isTrusted` is false. `defaultPrevented` only signals event cancellation. Check whether the application received the image. Both operations return `nextSeq` and use the upload `fill` permission. When a page calls `showDirectoryPicker()` directly, the user still chooses and authorizes a folder in the native dialog.
+
 Manual approvals stay on the original connection. The full MCP profile supports chunked uploads directly. Both SDKs support the following RPCs.
 
 Use `call(method, params)` with `sessionId`, `pageId` and increasing `seq` for file and dialog calls. Each chunk uses a new sequence number. Popup discovery requires `sessionId`. Adoption requires `sessionId`, `seq`, `tabId` and `openerPageId` from the candidate.
 
 | Method | Additional parameters / result |
 | --- | --- |
-| `uploadStart` | `files:[{name,size,mimeType?}]` → `uploadId`, `chunkBytes` |
+| `uploadStart` | `files:[{name,size,mimeType?,relativePath?}]` → `uploadId`, `chunkBytes` |
 | `uploadChunk` | `uploadId,fileIndex,offset,data` (base64) → `nextOffset` |
-| `uploadFinish` | `uploadId,selector` → sets the selected file input and dispatches input/change |
+| `uploadFinish` | `uploadId,mode?,selector?` → dispatches input/change for files and folders or paste for an image |
 | `uploadDrop` | `uploadId` → discards staged data |
 | `downloadStart` | `url` → `downloadId,name,mimeType,bytes,chunkBytes` |
 | `downloadRead` | `downloadId,offset` → base64 `data,nextOffset,done`; continue until `done` |
@@ -166,6 +201,8 @@ Use `call(method, params)` with `sessionId`, `pageId` and increasing `seq` for f
 | `popupCandidates` | → candidate `tabs`; discovery leaves authorization unchanged |
 | `adoptPopup` | → new session-scoped `pageId` |
 
-Offsets count raw bytes. Upload allows 8 files, 16 MiB each and 32 MiB total; chunks are at most 24 KiB before base64. Upload/download handles expire after 60 seconds without transfer activity. Downloads use same-origin HTTP GET with page credentials, have a 16 MiB limit, follow same-origin redirects, and block cross-origin redirects before sending them. They do not capture click-triggered, POST or blob downloads. Save returned filenames as names rather than trusted filesystem paths. A file input in an iframe can use `frame=iframe#upload >> input[type=file]`.
+For directories, send each file with `name:"file.txt"` and `relativePath:"root/sub/file.txt"`, then pass `mode:"directory"` and `selector` to `uploadFinish`. For paste, send one `image/*` file and use `mode:"paste"`. Omit `selector` for global paste. The default `mode:"file"` keeps existing behavior. Directory uploads allow 128 files and regular uploads allow 8.
+
+Offsets count raw bytes. Regular upload allows 8 files, 16 MiB each and 32 MiB total. Chunks are at most 24 KiB before base64 for files and paste, or 96 KiB for directories. Use the returned `chunkBytes`. Upload/download handles expire after 60 seconds without transfer activity. Downloads use same-origin HTTP GET with page credentials, have a 16 MiB limit, follow same-origin redirects, and block cross-origin redirects before sending them. They do not capture click-triggered, POST or blob downloads. Save returned filenames as names rather than trusted filesystem paths. A file input in an iframe can use `frame=iframe#upload >> input[type=file]`.
 
 Dialog handling can run while a click is pending; use increasing sequence numbers even for dialog queries. JavaScript dialogs expire after 15 seconds and are dismissed; handle them promptly with `dialog`. Popup adoption checks the browser-recorded source and permissions. Use `closeTab` to close an adopted popup; `release` ends authorization and retains tabs. The extension uses `webNavigation` permission to identify the actual source of popups opened by background tabs. Cross-process iframe interaction is supported through the scoped engine; network capture remains limited to the page target and same-process frames.

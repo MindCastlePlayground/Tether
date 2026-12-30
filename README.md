@@ -22,7 +22,7 @@ The extension popup supports English and Simplified Chinese through Chrome local
 - [Messenger test sandbox](sandbox/README.md): autonomous extension testing through nine MCP tools, with container shell, Playwright, screenshots and unrestricted CDP inside a dedicated browser.
 - Network inspection (`network`): capture requests on an authorized page, inspect headers, payloads, response status and bodies, with URL/type filters and pagination. `op: "http"` returns the captured requests and responses as `.http` text.
 - Support tools (`diagnose`, `wait`, `assert`, `records`) report runtime state, wait for page conditions, and export up to 200 identity-isolated in-memory metadata records. `trace` resumes tasks. `preset` exports parameterized scripts or replays them by taskId. Legacy hand-written presets retain literal values.
-- [Upload a local file with Node](skills/tether-browser/references/sdk.md#files-dialogs-and-popups) or use chunked uploads in full MCP mode. Page tools also handle same-origin GET downloads, JavaScript dialogs, and explicitly selected popups. Uploads cap at 16 MiB per file; downloads cap at 16 MiB and do not capture arbitrary browser downloads.
+- [Upload files and folders or paste an image with Node](skills/tether-browser/references/sdk.md#directory-uploads-and-image-paste) or use chunked uploads in full MCP mode. Page tools also handle same-origin GET downloads, JavaScript dialogs, and explicitly selected popups. Directory uploads preserve relative paths and image paste can target an element or the current focus. Uploads cap at 16 MiB per file; downloads cap at 16 MiB and do not capture arbitrary browser downloads.
 - Node.js and Python clients, plus a stdio MCP server.
 - Create a task tab group (`newGroup`) or attach to one explicitly selected existing HTTP(S) tab (`attachExisting`).
 - Session-scoped page permissions, client authentication, TLS certificate and SPKI pin checks, and request sequence deduplication.
@@ -48,7 +48,7 @@ Fresh Windows installation requires Node.js 22+ and Python 3.10+. After the inst
 npm install --package-lock=false
 node bin/tether.mjs install
 ```
-Tether uses three numeric version components. See the [release conventions](docs/DEVELOPMENT.md) for the rules and synchronization commands, and the [3.9.0 release notes](docs/RELEASE-v3.9.0.md) for this update.
+Tether uses three numeric version components. See the [release conventions](docs/DEVELOPMENT.md) for the rules and synchronization commands, and the [3.10.0 release notes](docs/RELEASE-v3.10.0.md) for this update.
 The installer auto-detects supported agent hosts, and a single command prepares the runtime, configures them, and opens the extension manager page and folder. The installer itself does not start Broker; once loaded, the extension manages it in default `auto` mode and probes every 30 seconds. MCP and Native Host can start Broker for the same runtime. Shared runtime mode `off` prevents MCP from starting it again. The default policy allows ordinary requests; `execute` requires an explicit rule, and `tether policy` adds fine-grained allow/deny/ask rules when wanted. Keep generated runtime credentials and private keys on this machine.
 
 ## User-wide settings
@@ -129,7 +129,7 @@ The folded tether mark connects a navy stem with a teal loop. [Brand assets](ass
 - [Verification summary](prototype/VERIFICATION.md) / [验收摘要](prototype/VERIFICATION.zh-CN.md).
 
 - [Development and releases](docs/DEVELOPMENT.md) — `dev` integration and `main` release workflow.
-- [Tether 3.9.0 release notes](docs/RELEASE-v3.9.0.md) / [简体中文](docs/RELEASE-v3.9.0.zh-CN.md).
+- [Tether 3.10.0 release notes](docs/RELEASE-v3.10.0.md) / [简体中文](docs/RELEASE-v3.10.0.zh-CN.md).
 
 ## Agent skill
 

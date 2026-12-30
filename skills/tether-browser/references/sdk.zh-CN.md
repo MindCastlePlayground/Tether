@@ -149,15 +149,50 @@ async function uploadScreenshot(sessionId, pageId, path) {
 
 将选择器改为唯一、可用的文件输入框，隐藏的输入框也可用。脚本只传文件名、类型和分块内容。可显式传 `mimeType`，常见的 PNG、JPEG 和 WebP 会自动识别。成功后从返回的 `nextSeq` 继续写入。交回 MCP 前核对网页上的附件，表单是否已经提交要看网站的结果。若传输期间主页面换到其他来源，重新核对目的地和授权。
 
+## 目录上传和图片粘贴
+
+在 runtime 目录将以下代码保存为 `transfer.mjs`，使用自动批准的会话运行。参数依次为操作、`sessionId`、`pageId`、本地路径和可选选择器。保持原 MCP 连接在线，暂停其他写入。
+
+```js
+import { BridgeClient, loadConfig } from './dist/client.js';
+
+const [op, sessionId, pageId, path, selector] = process.argv.slice(2);
+if (!['directory', 'paste'].includes(op) || !sessionId || !pageId || !path ||
+    (op === 'directory' && !selector)) {
+  throw new Error('Usage: node transfer.mjs directory|paste sessionId pageId path [selector]');
+}
+const client = new BridgeClient(await loadConfig('.local/agent.json'));
+try {
+  const { nextSeq: seq } = await client.listTabs({ sessionId });
+  const args = { sessionId, pageId, seq, path, selector };
+  const result = op === 'directory'
+    ? await client.uploadDirectory(args)
+    : await client.pasteImage(args);
+  console.log(result);
+} finally {
+  client.close();
+}
+```
+
+```sh
+node transfer.mjs directory SESSION_ID PAGE_ID ./root 'input[type=file][webkitdirectory]'
+node transfer.mjs paste SESSION_ID PAGE_ID ./image.png
+node transfer.mjs paste SESSION_ID PAGE_ID ./image.png '#editor'
+```
+
+`uploadDirectory` 递归读取非空目录，保留含根目录名的 `webkitRelativePath`，发送到唯一可用的 `input[type=file][webkitdirectory]`，包括隐藏控件。选择器也可以指向关联的 `label`，或只含一个目录输入框的组件，例如 `.folder-selector`。拒绝符号链接，最多 128 个文件，每个相对路径最多 512 个字符，单文件 16 MiB，总计 32 MiB。
+
+`pasteImage` 可传 `mimeType`。指定 `selector` 时粘贴至目标元素，省略时发送至当前焦点或正文。合成 paste 事件冒泡至 document 和 window，应用可从 `clipboardData.files` 或 `items` 读取图片。系统剪贴板保持不变，`isTrusted` 为 false。`defaultPrevented` 仅表示事件被取消，需检查应用是否接收图片。两种操作都返回 `nextSeq`，沿用上传的 `fill` 权限。网页若直接调用 `showDirectoryPicker()`，仍需用户在系统窗口选择目录并授权。
+
 手动批准的会话只能由原连接使用。完整模式下可直接通过 MCP 分块上传。两种 SDK 都支持下表中的 RPC。
 
 调用 `call(method, params)` 时，文件和对话框操作都带 `sessionId`、`pageId` 和递增的 `seq`。每个分块使用新的序号。弹窗发现需要 `sessionId`，接管需要 `sessionId`、`seq` 及候选中的 `tabId`、`openerPageId`。
 
 | 方法 | 额外参数 / 结果 |
 | --- | --- |
-| `uploadStart` | `files:[{name,size,mimeType?}]` → `uploadId`、`chunkBytes` |
+| `uploadStart` | `files:[{name,size,mimeType?,relativePath?}]` → `uploadId`、`chunkBytes` |
 | `uploadChunk` | `uploadId,fileIndex,offset,data`（base64）→ `nextOffset` |
-| `uploadFinish` | `uploadId,selector` → 设置文件输入框并触发 input/change |
+| `uploadFinish` | `uploadId,mode?,selector?` → 文件和目录触发 input/change，图片粘贴触发 paste |
 | `uploadDrop` | `uploadId` → 清除暂存数据 |
 | `downloadStart` | `url` → `downloadId,name,mimeType,bytes,chunkBytes` |
 | `downloadRead` | `downloadId,offset` → base64 `data,nextOffset,done`，持续读取直到 `done` |
@@ -166,6 +201,8 @@ async function uploadScreenshot(sessionId, pageId, path) {
 | `popupCandidates` | → 候选 `tabs`，发现后需显式接管 |
 | `adoptPopup` | → 当前会话的新 `pageId` |
 
-偏移按原始字节计算。上传最多 8 个文件，每个 16 MiB、总计 32 MiB；每块 base64 编码前最大 24 KiB。上传和下载句柄在 60 秒无传输活动后过期。下载使用页面登录态发起同源 HTTP GET，上限 16 MiB，支持同源重定向，并在发送前阻止跨源重定向；点击触发、POST 和 blob 下载尚待支持。保存文件时将返回名称作为文件名处理，避免直接用作可信路径。iframe 文件输入框可使用 `frame=iframe#upload >> input[type=file]`。
+目录上传的每个文件传 `name:"file.txt"` 和 `relativePath:"root/sub/file.txt"`，在 `uploadFinish` 传 `mode:"directory"` 和 `selector`。图片粘贴传单个 `image/*` 文件及 `mode:"paste"`，省略 `selector` 表示全局粘贴。默认 `mode:"file"` 保持原行为。目录上限 128 个文件，普通上传上限 8 个文件。
+
+偏移按原始字节计算。普通上传最多 8 个文件，每个 16 MiB、总计 32 MiB；普通上传和粘贴每块编码前最大 24 KiB，目录为 96 KiB。以返回的 `chunkBytes` 为准。上传和下载句柄在 60 秒无传输活动后过期。下载使用页面登录态发起同源 HTTP GET，上限 16 MiB，支持同源重定向，并在发送前阻止跨源重定向；点击触发、POST 和 blob 下载尚待支持。保存文件时将返回名称作为文件名处理，避免直接用作可信路径。iframe 文件输入框可使用 `frame=iframe#upload >> input[type=file]`。
 
 对话框操作可在点击等待期间执行；查询对话框也使用递增序号。JavaScript 对话框在 15 秒后自动关闭，应及时调用 `dialog` 处理。弹窗接管核对浏览器记录的来源和权限；需要关闭已接管弹窗时调用 `closeTab`，`release` 仅结束授权并保留标签页。扩展使用 `webNavigation` 权限确认后台标签打开弹窗的真实来源。跨进程 iframe 交互由受会话限制的引擎支持；网络采集范围仍为页面目标和同进程 frame。

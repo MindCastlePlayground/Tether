@@ -92,10 +92,16 @@ try {
 
 `records({op:"list"|"export"|"clear"})` 读取当前认证 client identity 的内存运行元数据，最多保留 200 条。导出返回 JSON 文本；记录不含 URL、页面正文、选择器或值。不同连接按认证身份隔离；Broker 重启后记录清空。CLI 命令 `tether records --runtime PATH --output PATH` 使用已配置 Agent 的身份导出。
 
-文件操作限定在页面内，写请求需递增 `seq`。先用 `uploadStart({sessionId,pageId,seq,files:[{name,mimeType?,size}]})` 创建上传，再用 `uploadChunk({sessionId,pageId,seq,uploadId,fileIndex,offset,data})` 按序发送 base64 分块，最后用 `uploadFinish({sessionId,pageId,seq,uploadId,selector})` 指定唯一文件输入框。每个文件上限 16 MiB；最多 8 个文件，总计 32 MiB。`downloadStart({sessionId,pageId,seq,url})` 在页面中执行同源 GET，`downloadRead({sessionId,pageId,seq,downloadId,offset})` 返回 base64 分块；这不支持捕获任意浏览器下载。下载上限 16 MiB。用 `downloadDrop` 或 `uploadDrop` 丢弃传输内容。
+文件操作限定在页面内，写请求需递增 `seq`。先用 `uploadStart({sessionId,pageId,seq,files:[{name,mimeType?,size}]})` 创建上传，再用 `uploadChunk({sessionId,pageId,seq,uploadId,fileIndex,offset,data})` 按序发送 base64 分块，最后用 `uploadFinish({sessionId,pageId,seq,uploadId,selector})` 指定唯一文件输入框。普通上传每个文件上限 16 MiB，最多 8 个文件，总计 32 MiB。
+
+`downloadStart({sessionId,pageId,seq,url})` 在页面中执行同源 GET，`downloadRead({sessionId,pageId,seq,downloadId,offset})` 返回 base64 分块；这不支持捕获任意浏览器下载。下载上限 16 MiB。用 `downloadDrop` 或 `uploadDrop` 丢弃传输内容。
+
+目录上传使用 `files:[{name,relativePath,size,mimeType?}]`，路径如 `root/sub/file.txt`，`name:"file.txt"`。调用 `uploadFinish` 时传 `mode:"directory"` 和 `selector`。唯一可用的目录输入框可以隐藏。目录最多 128 个文件，相对路径最多 512 个字符，单文件最多 16 MiB，总计 32 MiB。Node 辅助方法拒绝符号链接。
+
+单个 `image/*` 文件使用 `mode:"paste"`，传 `selector` 时粘贴至指定元素，省略时发送至当前焦点或正文。默认 `mode:"file"` 保持普通上传行为。合成事件冒泡至 document 和 window，通过 `clipboardData.files` 和 `items` 提供图片，不改变系统剪贴板。`isTrusted` 为 false，`defaultPrevented` 仅表示事件被取消。需要核对应用是否接收图片。
 
 `dialog({sessionId,pageId,seq,action:"list"})` 列出待处理的 JavaScript 对话框；使用 `action:"accept"|"dismiss"` 和 `dialogId` 处理（可选 `promptText`）。弹窗发现和接管均为显式操作：先调用 `popupCandidates({sessionId})`，再用 `adoptPopup({sessionId,seq,openerPageId,tabId})` 接管选中的候选。两者都不会隐式授权弹窗。`trace` 可恢复任务，`preset` 可按 taskId 导出参数化脚本或回放。旧版手写预设保留原值。参见[脚本与恢复](../skills/tether-browser/references/playwright.zh-CN.md)。`network` 的 `op:"http"` 把已采集的请求和响应导出为 `.http` 文本。[REPLAY-DESIGN](../docs/REPLAY-DESIGN.zh-CN.md) 中的另一份设计不是这组 API。
 
 ## 故障排查
 
-弹窗会显示 Broker 连接状态和恢复提示。检查扩展与 runtime 是否使用匹配的配置、证书和 pin；升级时应同时更新浏览器扩展和 runtime。各版本结果见[安装验收记录](../docs/INSTALL-VERIFICATION.zh-CN.md)和 [v3.9.0 发布说明](../docs/RELEASE-v3.9.0.zh-CN.md)。
+弹窗会显示 Broker 连接状态和恢复提示。检查扩展与 runtime 是否使用匹配的配置、证书和 pin；升级时应同时更新浏览器扩展和 runtime。各版本结果见[安装验收记录](../docs/INSTALL-VERIFICATION.zh-CN.md)和 [v3.10.0 发布说明](../docs/RELEASE-v3.10.0.zh-CN.md)。

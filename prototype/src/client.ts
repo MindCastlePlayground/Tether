@@ -1,6 +1,7 @@
-import { open, readFile } from 'node:fs/promises';
-import { basename, extname } from 'node:path';
-import { BusinessLimit, BusinessMethod } from './business.js';
+import { lstat, open, readdir, readFile, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { basename, extname, join, resolve } from 'node:path';
+import { BusinessLimit, BusinessMethod, UploadMode } from './business.js';
 import type { PortableStep } from './portable.js';
 import type { NetworkParams, WaitParams, RecordsParams } from './client-constants.js';
 import { randomUUID } from 'node:crypto';
@@ -16,6 +17,15 @@ type Observation = false | {
   scope?: string; scopeRef?: string; maxChars?: number; match?: string | string[];
   compact?: boolean; refs?: boolean;
 };
+type UploadParams = {sessionId:string; pageId:string; seq:number; path:string};
+type UploadSource = {path:string; name:string; size:number; mimeType?:string; relativePath?:string; noFollow?:boolean};
+const ImageTypes: Record<string,string> = {
+  '.png':'image/png', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.webp':'image/webp',
+  '.gif':'image/gif', '.bmp':'image/bmp',
+};
+const fileError = () => new ClientError('file_read_failed');
+const validName = (name:string) => !!name && name !== '.' && name !== '..' &&
+  name.length <= BusinessLimit.Name && !/[\\/\x00-\x1f]/.test(name);
 export type ClientConfig = {url:string;token:string} & (
   {transport?:undefined;caFile:string;pin:string} | {transport:'loopback';caFile?:never;pin?:never}
 );
@@ -55,37 +65,101 @@ export class BridgeClient {
   reloadExtension(p:{extensionId:string}){return this.call(Rpc.RELOAD_EXTENSION,p);}
   approvalStatus(p:{pendingId:string}){return this.call('approvalStatus',p);}
   listTabs(p:{sessionId:string}){return this.call('listTabs',p);}
-  /** Read on the calling machine. Neither the Broker nor the page receives a local path. */
-  async uploadFile(p: {sessionId:string; pageId:string; seq:number; selector:string; path:string; mimeType?:string}) {
-    const {sessionId, pageId, selector, path} = p;
-    const name = basename(path);
-    if (!selector.trim() || name.length > BusinessLimit.Name || !Number.isSafeInteger(p.seq) || p.seq < 1)
-      throw new ClientError('invalid_params');
-    const images: Record<string,string> = { '.png':'image/png', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.webp':'image/webp' };
-    const mimeType = p.mimeType ?? images[extname(name).toLowerCase()];
-    const file = await open(path, 'r').catch(() => { throw new ClientError('file_read_failed'); });
-    let seq = p.seq;
-    try {
-      const info = await file.stat();
-      if (!info.isFile() || info.size > BusinessLimit.FileBytes) throw new ClientError('invalid_upload');
-      const {uploadId, chunkBytes} = await this.call(BusinessMethod.UploadStart, {
-        sessionId, pageId, seq: seq++, files: [{ name, mimeType, size: info.size }],
-      });
-      if (!uploadId || !Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > BusinessLimit.ChunkBytes)
-        throw new ClientError('invalid_response');
-      const buffer = Buffer.alloc(chunkBytes);
-      for (let offset = 0; offset < info.size;) {
-        const {bytesRead} = await file.read(buffer, 0, Math.min(chunkBytes, info.size - offset), offset);
-        if (!bytesRead) throw new ClientError('file_read_failed');
-        const {nextOffset} = await this.call(BusinessMethod.UploadChunk, {
-          sessionId, pageId, seq: seq++, uploadId, fileIndex: 0, offset, data: buffer.toString('base64', 0, bytesRead),
-        });
-        if (nextOffset !== offset + bytesRead) throw new ClientError('invalid_response');
-        offset = nextOffset;
+  /** Read on the calling machine. Local paths never leave the client. */
+  async uploadFile(p: UploadParams & {selector:string; mimeType?:string}) {
+    this.checkUpload(p, p.selector, true);
+    const source = await this.fileSource(p.path, p.mimeType);
+    return this.sendFiles(p, [source], p.selector);
+  }
+  async pasteImage(p: UploadParams & {selector?:string; mimeType?:string}) {
+    this.checkUpload(p, p.selector, false);
+    const mimeType = p.mimeType ?? ImageTypes[extname(p.path).toLowerCase()];
+    if (!mimeType || !/^image\/[a-z0-9][a-z0-9.+-]*$/i.test(mimeType) || mimeType.length > BusinessLimit.Mime)
+      throw new ClientError('invalid_upload');
+    const source = await this.fileSource(p.path, mimeType);
+    if (!source.size) throw new ClientError('invalid_upload');
+    return this.sendFiles(p, [source], p.selector, UploadMode.Paste);
+  }
+  async uploadDirectory(p: UploadParams & {selector:string}) {
+    this.checkUpload(p, p.selector, true);
+    const root = resolve(p.path);
+    const rootName = basename(root);
+    if (!validName(rootName) || rootName.includes(':')) throw new ClientError('invalid_upload');
+    const files: UploadSource[] = [];
+    const walk = async (path:string, relativePath:string):Promise<void> => {
+      if (relativePath.length > BusinessLimit.Path) throw new ClientError('invalid_upload');
+      const info = await lstat(path).catch(() => { throw fileError(); });
+      if (!info.isDirectory() || info.isSymbolicLink()) throw new ClientError('invalid_upload');
+      const names = await readdir(path).catch(() => { throw fileError(); });
+      names.sort();
+      for (const name of names) {
+        const child = join(path, name);
+        const relative = relativePath + '/' + name;
+        if (!validName(name) || name.includes(':') || relative.length > BusinessLimit.Path) throw new ClientError('invalid_upload');
+        const entry = await lstat(child).catch(() => { throw fileError(); });
+        if (entry.isSymbolicLink()) throw new ClientError('invalid_upload');
+        if (entry.isDirectory()) await walk(child, relative);
+        else {
+          if (!entry.isFile() || entry.size > BusinessLimit.FileBytes || files.length >= BusinessLimit.DirectoryFiles)
+            throw new ClientError('invalid_upload');
+          files.push({path:child, name, relativePath:relative, size:entry.size,
+            mimeType:ImageTypes[extname(name).toLowerCase()], noFollow:true});
+        }
       }
-      const result = await this.call(BusinessMethod.UploadFinish, { sessionId, pageId, seq: seq++, uploadId, selector });
-      return { ...result, nextSeq: seq };
-    } finally { await file.close(); }
+    };
+    await walk(root, rootName);
+    if (!files.length) throw new ClientError('invalid_upload');
+    return this.sendFiles(p, files, p.selector, UploadMode.Directory);
+  }
+  private checkUpload(p:UploadParams, selector:string|undefined, required:boolean) {
+    if ((required && selector === undefined) ||
+        (selector !== undefined && (typeof selector !== 'string' || !selector.trim() || selector.length > 2000)) ||
+        !Number.isSafeInteger(p.seq) || p.seq < 1 || typeof p.path !== 'string' || !p.path || p.path.includes('\0'))
+      throw new ClientError('invalid_params');
+  }
+  private async fileSource(path:string, mimeType?:string):Promise<UploadSource> {
+    const name = basename(path);
+    if (!validName(name)) throw new ClientError('invalid_upload');
+    const info = await stat(path).catch(() => { throw fileError(); });
+    if (!info.isFile() || info.size > BusinessLimit.FileBytes) throw new ClientError('invalid_upload');
+    return {path, name, size:info.size, mimeType:mimeType ?? ImageTypes[extname(name).toLowerCase()]};
+  }
+  private async sendFiles(p:UploadParams, files:UploadSource[], selector?:string, mode?:UploadMode) {
+    if (files.reduce((sum, f) => sum + f.size, 0) > BusinessLimit.UploadBytes)
+      throw new ClientError('invalid_upload');
+    const {sessionId, pageId} = p;
+    let seq = p.seq;
+    const {uploadId, chunkBytes} = await this.call(BusinessMethod.UploadStart, {
+      sessionId, pageId, seq:seq++, files:files.map(({name, size, mimeType, relativePath}) =>
+        ({name, size, mimeType, ...(relativePath === undefined ? {} : {relativePath})})),
+    });
+    const maxChunk = mode === UploadMode.Directory ? BusinessLimit.DirectoryChunkBytes : BusinessLimit.ChunkBytes;
+    if (!uploadId || !Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > maxChunk)
+      throw new ClientError('invalid_response');
+    const buffer = Buffer.alloc(chunkBytes);
+    for (const [fileIndex, source] of files.entries()) {
+      const flags = fsConstants.O_RDONLY | (source.noFollow ? fsConstants.O_NOFOLLOW : 0);
+      const file = await open(source.path, flags).catch(() => { throw fileError(); });
+      try {
+        const info = await file.stat().catch(() => { throw fileError(); });
+        if (!info.isFile() || info.size !== source.size) throw new ClientError('invalid_upload');
+        for (let offset = 0; offset < source.size;) {
+          const {bytesRead} = await file.read(buffer, 0, Math.min(chunkBytes, source.size - offset), offset)
+            .catch(() => { throw fileError(); });
+          if (!bytesRead) throw fileError();
+          const {nextOffset} = await this.call(BusinessMethod.UploadChunk, {
+            sessionId, pageId, seq:seq++, uploadId, fileIndex, offset, data:buffer.toString('base64', 0, bytesRead),
+          });
+          if (nextOffset !== offset + bytesRead) throw new ClientError('invalid_response');
+          offset = nextOffset;
+        }
+      } finally { await file.close().catch(() => { throw fileError(); }); }
+    }
+    const result = await this.call(BusinessMethod.UploadFinish, {
+      sessionId, pageId, seq:seq++, uploadId, ...(selector === undefined ? {} : {selector}),
+      ...(mode === undefined ? {} : {mode}),
+    });
+    return {...result, nextSeq:seq};
   }
   createTab(p:{sessionId:string;seq:number;url?:string}){return this.call('createTab',p);}
   closeTab(p:{sessionId:string;pageId:string;seq:number}){return this.call('closeTab',p);}

@@ -22,6 +22,8 @@
 
 [上传本地文件](references/sdk.zh-CN.md#文件对话框和弹窗)时，Node 的 `uploadFile` 可用同一凭据接续自动批准的 MCP 会话。保持 MCP 在线，切换写入方前读取 `listTabs({sessionId})` 返回的 `nextSeq`。手动批准的会话只允许原连接操作。
 
+[选择目录或粘贴图片](references/sdk.zh-CN.md#目录上传和图片粘贴)时，目录控件用 `uploadDirectory`。粘贴图片用 `pasteImage`，传 `selector` 指定目标，省略时从页面当前焦点冒泡。检查应用是否收到图片。
+
 ## 复杂页面的读取
 
 | 需求 | 优先做法 |

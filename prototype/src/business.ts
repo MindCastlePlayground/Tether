@@ -13,13 +13,21 @@ export class BusinessMethod {
   static readonly Dialog = 'dialog';
 }
 
+export enum UploadMode {
+  File = 'file', Directory = 'directory', Paste = 'paste',
+}
+
 export class BusinessLimit {
   static readonly FileBytes = 16 * 1024 * 1024;
   static readonly UploadBytes = 32 * 1024 * 1024;
   static readonly DownloadBytes = 16 * 1024 * 1024;
   static readonly ChunkBytes = 24 * 1024;
+  // Keep a full directory within the session's write ledger, including short final chunks.
+  static readonly DirectoryChunkBytes = 96 * 1024;
   static readonly StoreBytes = 32 * 1024 * 1024;
   static readonly Files = 8;
+  static readonly DirectoryFiles = 128;
+  static readonly Path = 512;
   static readonly Name = 180;
   static readonly Mime = 120;
   static readonly StoreMs = 60_000;
@@ -32,7 +40,8 @@ export class BusinessSelector {
 }
 
 type Download = { reader: import('playwright-core').JSHandle; name: string; mime: string; total: number; offset: number; reserve:number; expires: number };
-type Upload = { files: Array<{name:string;mimeType:string;size:number;parts:Buffer[];received:number}>; total:number; received:number; expires:number; origin?:string };
+type UploadFile = {name:string;mimeType:string;size:number;relativePath?:string;parts:Buffer[];received:number};
+type Upload = { files: UploadFile[]; chunkBytes:number; total:number; received:number; expires:number; origin?:string };
 type Dialog = { id: string; type: string; message: string; defaultValue: string; handle: import('playwright-core').Dialog; timer: ReturnType<typeof setTimeout> };
 
 /** Page scoped file operations and JavaScript dialog control. */
@@ -68,63 +77,151 @@ export class Business {
   }
 
   private uploadStart(p: Params): Params {
-    if(!Array.isArray(p.files)||!p.files.length||p.files.length>BusinessLimit.Files)throw Error('invalid_upload');
-    const files=p.files.map((f:Params)=>{if(typeof f?.name!=='string'||!f.name||f.name.length>BusinessLimit.Name||/[\\/\0]/.test(f.name)||!Number.isSafeInteger(f.size)||f.size<0||f.size>BusinessLimit.FileBytes)throw Error('invalid_upload');return{name:f.name,mimeType:typeof f.mimeType==='string'&&f.mimeType.length<=BusinessLimit.Mime?f.mimeType:'application/octet-stream',size:f.size,parts:[],received:0};});
-    const total=files.reduce((n:number,f:any)=>n+f.size,0);if(total>BusinessLimit.UploadBytes||this.storedBytes+total>BusinessLimit.StoreBytes)throw Error('upload_store_full');
-    const id=crypto.randomUUID();this.uploads.set(id,{files,total,received:0,expires:Date.now()+BusinessLimit.StoreMs,origin:p.origin});this.storedBytes+=total;
-    return{uploadId:id,chunkBytes:BusinessLimit.ChunkBytes};
+    const directory = p.files?.[0]?.relativePath !== undefined;
+    const limit = directory ? BusinessLimit.DirectoryFiles : BusinessLimit.Files;
+    if (!Array.isArray(p.files) || !p.files.length || p.files.length > limit) throw Error('invalid_upload');
+    const paths = new Set<string>();
+    const folders = new Set<string>();
+    let root: string | undefined;
+    const files: UploadFile[] = p.files.map((f: Params) => {
+      if (typeof f?.name !== 'string' || !f.name || f.name.length > BusinessLimit.Name || /[\\/\0]/.test(f.name) ||
+          !Number.isSafeInteger(f.size) || f.size < 0 || f.size > BusinessLimit.FileBytes) throw Error('invalid_upload');
+      const path = f.relativePath;
+      if (directory || path !== undefined) {
+        if (!directory || typeof path !== 'string' || path.length > BusinessLimit.Path || /[\\:\x00-\x1f]/.test(path))
+          throw Error('invalid_upload_path');
+        const segments = path.split('/');
+        root ??= segments[0];
+        if (segments.length < 2 || segments[0] !== root || segments.at(-1) !== f.name ||
+            segments.some(part => !part || part === '.' || part === '..') || paths.has(path) || folders.has(path))
+          throw Error('invalid_upload_path');
+        for (let slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) {
+          const parent = path.slice(0, slash);
+          if (paths.has(parent)) throw Error('invalid_upload_path');
+          folders.add(parent);
+        }
+        paths.add(path);
+      }
+      const mimeType = typeof f.mimeType === 'string' && f.mimeType.length <= BusinessLimit.Mime ? f.mimeType : 'application/octet-stream';
+      return { name: f.name, mimeType, size: f.size, relativePath: path, parts: [], received: 0 };
+    });
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    if (total > BusinessLimit.UploadBytes || this.storedBytes + total > BusinessLimit.StoreBytes) throw Error('upload_store_full');
+    const uploadId = crypto.randomUUID();
+    const chunkBytes = directory ? BusinessLimit.DirectoryChunkBytes : BusinessLimit.ChunkBytes;
+    this.uploads.set(uploadId, { files, total, chunkBytes, received: 0, expires: Date.now() + BusinessLimit.StoreMs, origin: p.origin });
+    this.storedBytes += total;
+    return { uploadId, chunkBytes };
   }
 
-  private uploadChunk(p:Params):Params {
-    const upload=this.uploads.get(p.uploadId);if(!upload||upload.expires<=Date.now())throw Error('upload_unavailable');
-    const file=upload.files[p.fileIndex];if(!file||p.offset!==file.received||typeof p.data!=='string'||p.data.length>Math.ceil(BusinessLimit.ChunkBytes*4/3)+8||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(p.data))throw Error('invalid_upload_chunk');
-    const part=Buffer.from(p.data,'base64');if(!part.length||part.length>BusinessLimit.ChunkBytes||file.received+part.length>file.size)throw Error('invalid_upload_chunk');
-    file.parts.push(part);file.received+=part.length;upload.received+=part.length;upload.expires=Date.now()+BusinessLimit.StoreMs;
-    return{nextOffset:file.received,complete:file.received===file.size};
+  private uploadChunk(p: Params): Params {
+    const upload = this.uploads.get(p.uploadId);
+    if (!upload || upload.expires <= Date.now()) throw Error('upload_unavailable');
+    const file = upload.files[p.fileIndex];
+    if (!file || p.offset !== file.received || typeof p.data !== 'string' || p.data.length > Math.ceil(upload.chunkBytes / 3) * 4 ||
+        p.data.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(p.data)) throw Error('invalid_upload_chunk');
+    const part = Buffer.from(p.data, 'base64');
+    if (!part.length || part.length > upload.chunkBytes || file.received + part.length > file.size) throw Error('invalid_upload_chunk');
+    file.parts.push(part);
+    file.received += part.length;
+    upload.received += part.length;
+    upload.expires = Date.now() + BusinessLimit.StoreMs;
+    return { nextOffset: file.received, complete: file.received === file.size };
   }
 
   private async uploadFinish(p: Params): Promise<Params> {
-    const upload=this.uploads.get(p.uploadId);if(!upload||upload.expires<=Date.now()||upload.received!==upload.total||upload.files.some(f=>f.received!==f.size)||typeof p.selector!=='string'||!p.selector)throw Error('upload_incomplete');
-    let handle:import('playwright-core').ElementHandle|null=null;const token=crypto.randomUUID();
+    const upload = this.uploads.get(p.uploadId);
+    if (!upload || upload.expires <= Date.now() || upload.received !== upload.total ||
+        upload.files.some(f => f.received !== f.size)) throw Error('upload_incomplete');
+    const mode = p.mode ?? UploadMode.File;
+    const paste = mode === UploadMode.Paste;
+    const directory = mode === UploadMode.Directory;
+    const global = paste && p.selector === undefined;
+    if (!Object.values(UploadMode).includes(mode) || (!global && (typeof p.selector !== 'string' || !p.selector.trim())))
+      throw Error('invalid_params');
+    let handle: import('playwright-core').ElementHandle<HTMLElement | SVGElement> | null = null;
     try {
       if (upload.origin !== p.origin) throw Error('page_forbidden');
-      const loc=this.fileLocator(p.selector);
-      if (await loc.count() !== 1) throw Error('file_input_not_unique');
-      handle=await loc.elementHandle();if(!handle)throw Error('file_input_not_unique');
-      const input = await handle.evaluate(el => el instanceof HTMLInputElement && el.type === 'file'
-        ? { multiple: el.multiple, disabled: el.matches(':disabled') } : null);
-      if (!input) throw Error('file_input_not_unique');
-      if (input.disabled) throw Error('file_input_disabled');
-      if (!input.multiple && upload.files.length > 1) throw Error('file_input_single');
-      // Stage inside the selected element's frame so OOPIF controls work too.
-      for(let i=0;i<upload.files.length;i++){
-        const f=upload.files[i];
-        await handle.evaluate((el:any,{token,index,name,type,size})=>{const root=globalThis as any;root.__tetherUpload??={};root.__tetherUpload[token]??=[];root.__tetherUpload[token][index]={name,type,size,parts:[]};},{token,index:i,name:f.name,type:f.mimeType,size:f.size});
-        for(const part of f.parts)await handle.evaluate((el:any,{token,index,data})=>{(globalThis as any).__tetherUpload[token][index].parts.push(data);},{token,index:i,data:part.toString('base64')});
-      }
-      const applied = await handle.evaluate((el, token) => {
-        if (!(el instanceof HTMLInputElement) || el.type !== 'file' || !el.isConnected || el.matches(':disabled')) return false;
-        const entries = (globalThis as any).__tetherUpload[token];
-        if (!el.multiple && entries.length > 1) return false;
-        const transfer = new DataTransfer();
-        for (const entry of entries) {
-          const chunks = entry.parts.map((data: string) => Uint8Array.from(atob(data), c => c.charCodeAt(0)));
-          const file = new File(chunks, entry.name, { type: entry.type });
-          if (file.size !== entry.size) return false;
-          transfer.items.add(file);
+      const first = upload.files[0];
+      if (directory !== !!first.relativePath) throw Error('invalid_upload_path');
+      if (paste && (upload.files.length !== 1 || !first.size || !/^image\/[a-z0-9][a-z0-9.+-]*$/i.test(first.mimeType)))
+        throw Error('invalid_paste_image');
+      const locator = this.fileLocator(global ? 'html' : p.selector);
+      const unique = paste ? 'paste_target_not_unique' : 'file_input_not_unique';
+      if (await locator.count() !== 1) throw Error(unique);
+      handle = await locator.elementHandle();
+      if (!handle) throw Error(unique);
+
+      // Keep the transfer in the selected frame, off the page's global object.
+      const files = upload.files.map(({name, mimeType, size, relativePath}) => ({ name, mimeType, size, relativePath }));
+      const staged = await handle.evaluateHandle((el, {files, directory, paste}) => {
+        let target: Element | null = el;
+        if (directory && !(el instanceof HTMLInputElement)) {
+          const inputs = el.querySelectorAll('input[type=file][webkitdirectory]');
+          target = el instanceof HTMLLabelElement && el.control ? el.control : inputs.length === 1 ? inputs[0] : null;
         }
-        el.files = transfer.files;
-        if (el.files.length !== entries.length || Array.from(el.files).some((file, i) =>
-          file.name !== entries[i].name || file.size !== entries[i].size)) return false;
-        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      }, token);
-      if (!applied) throw Error('file_input_not_applied');
-      return { sideEffect: 'applied', files: upload.files.map(f => ({ name: f.name, bytes: f.size })) };
+        let error = '';
+        if (paste) {
+          if (el.matches(':disabled')) error = 'paste_target_disabled';
+        } else if (!(target instanceof HTMLInputElement) || target.type !== 'file') error = 'file_input_not_unique';
+        else if (target.matches(':disabled')) error = 'file_input_disabled';
+        else if (directory !== !!target.webkitdirectory) error = 'file_input_directory_mismatch';
+        else if (!directory && !target.multiple && files.length > 1) error = 'file_input_single';
+        return { target, error, entries: files.map(file => ({ ...file, parts: [] as BlobPart[] })) };
+      }, { files, directory, paste });
+      try {
+        const error = await staged.evaluate(state => state.error);
+        if (error) throw Error(error);
+        for (const [index, file] of upload.files.entries()) {
+          for (const part of file.parts) {
+            await staged.evaluate(({entries}, {index, data}) => {
+              const binary = atob(data);
+              const bytes = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+              entries[index].parts.push(bytes);
+            }, { index, data: part.toString('base64') });
+          }
+        }
+        const outcome = await staged.evaluate(({target, entries}, {directory, paste, global}) => {
+          if (!target?.isConnected || target.matches(':disabled')) return null;
+          const transfer = new DataTransfer();
+          for (const entry of entries) {
+            const file = new File(entry.parts, entry.name, { type: entry.mimeType });
+            if (file.size !== entry.size) return null;
+            if (directory) Object.defineProperty(file, 'webkitRelativePath', { value: entry.relativePath, enumerable: true });
+            transfer.items.add(file);
+          }
+          if (transfer.files.length !== entries.length) return null;
+          if (paste) {
+            let receiver = target;
+            if (global) {
+              receiver = document.activeElement ?? document.body ?? target;
+              while (receiver.shadowRoot?.activeElement) receiver = receiver.shadowRoot.activeElement;
+            } else if (receiver instanceof HTMLElement) receiver.focus({ preventScroll: true });
+            if (!receiver.isConnected || receiver.matches(':disabled')) return null;
+            const event = new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, composed: true, cancelable: true });
+            if (event.clipboardData?.files.length !== 1) return null;
+            receiver.dispatchEvent(event);
+            return { dispatched: true, defaultPrevented: event.defaultPrevented };
+          }
+          if (!(target instanceof HTMLInputElement) || target.type !== 'file' || directory !== !!target.webkitdirectory ||
+              (!directory && !target.multiple && entries.length > 1)) return null;
+          target.files = transfer.files;
+          if (target.files.length !== entries.length || Array.from(target.files).some((file, i) =>
+            file.name !== entries[i].name || file.size !== entries[i].size ||
+            (directory && file.webkitRelativePath !== entries[i].relativePath))) return null;
+          target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          target.dispatchEvent(new Event('change', { bubbles: true }));
+          return {};
+        }, { directory, paste, global });
+        if (!outcome) throw Error(paste ? 'paste_not_dispatched' : 'file_input_not_applied');
+        return { sideEffect: 'applied', ...outcome, files: files.map(f => ({
+          name: f.name, bytes: f.size, ...(directory ? { relativePath: f.relativePath } : {}),
+        })) };
+      } finally { await staged.dispose(); }
     } finally {
-      await handle?.evaluate((_el:any,t:string)=>{delete (globalThis as any).__tetherUpload?.[t];},token).catch(()=>{});
-      await handle?.dispose();this.uploadDrop({uploadId:p.uploadId});
+      this.uploadDrop({ uploadId: p.uploadId });
+      await handle?.dispose();
     }
   }
 

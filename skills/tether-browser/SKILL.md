@@ -27,6 +27,8 @@ Only for `pending`, request popup approval and poll `approvalStatus({pendingId})
 
 For a [local file upload](references/sdk.md#files-dialogs-and-popups), Node's `uploadFile` can use an automatically approved MCP session with the same credential. Keep MCP connected and read `listTabs({sessionId}).nextSeq` before switching writers. Manual grants stay on the original connection.
 
+For [directory selection and image paste](references/sdk.md#directory-uploads-and-image-paste), use `uploadDirectory` for folder controls and `pasteImage` for images. Pass `selector` to target an element or omit it to bubble from the current focus. Check that the app received the image.
+
 ## Reading dense pages
 
 | Need | First choice |

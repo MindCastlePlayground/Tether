@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BusinessMethod as M } from './business.js';
+import { BusinessLimit as Limit, BusinessMethod as M, UploadMode } from './business.js';
 
 export class BusinessApi {
   static readonly PopupCandidates='popupCandidates';
@@ -8,9 +8,9 @@ export class BusinessApi {
   static readonly Page={sessionId:z.string().min(1),pageId:z.string().min(1)};
   static readonly Write={...BusinessApi.Page,seq:z.number().int().positive()};
   static readonly Descriptions:Record<string,[string,string]>={
-    [M.UploadStart]:['Begin a file upload. Returns uploadId and maximum raw chunkBytes.','开始文件上传，返回 uploadId 和每块原始字节上限 chunkBytes。'],
+    [M.UploadStart]:['Stage files. For directories give each file a relativePath like root/sub/file.txt. For paste send one image with mimeType. Returns uploadId and chunkBytes.','暂存文件。上传目录时每个文件都要提供 relativePath，如 root/sub/file.txt。粘贴时传一张带 mimeType 的图片。返回 uploadId 和 chunkBytes。'],
     [M.UploadChunk]:['Append base64 data at the exact byte offset; use the returned nextOffset.','按字节偏移追加 base64 数据，下一块使用返回的 nextOffset。'],
-    [M.UploadFinish]:['Apply staged files to one file input. OOPIF selector: frame=iframe-selector >> input-selector.','将暂存文件写入唯一文件输入框；跨进程 iframe 选择器：frame=iframe-selector >> input-selector。'],
+    [M.UploadFinish]:['Use mode file (default) or directory with a unique selector, or paste to dispatch an image paste to a selector or the focused element. Omit selector for global paste. Frame syntax is frame=iframe-selector >> target-selector. Verify receipt in the app.','file（默认）和 directory 需要唯一选择器。paste 向指定控件粘贴图片，省略 selector 时从当前焦点向全页冒泡。跨帧用 frame=iframe-selector >> target-selector。请核对应用接收结果。'],
     [M.UploadDrop]:['Discard a staged upload.','清除暂存上传。'],
     [M.DownloadStart]:['Fetch a same-origin HTTP GET file using page credentials; returns downloadId.','使用页面登录态发起同源 HTTP GET 下载，返回 downloadId。'],
     [M.DownloadRead]:['Read one base64 chunk at the exact byte offset until done; use nextOffset.','按字节偏移读取 base64 分块，使用 nextOffset 继续，直到 done。'],
@@ -22,9 +22,16 @@ export class BusinessApi {
   static readonly Schemas:Record<string,z.ZodType>={
     [BusinessApi.PopupCandidates]:z.object({sessionId:z.string().min(1)}).strict(),
     [BusinessApi.AdoptPopup]:z.object({sessionId:z.string().min(1),seq:z.number().int().positive(),openerPageId:z.string().min(1),tabId:z.number().int().nonnegative()}).strict(),
-    [M.UploadStart]:z.object({...BusinessApi.Write,files:z.array(z.object({name:z.string().min(1).max(180),mimeType:z.string().max(120).optional(),size:z.number().int().min(0).max(16777216)}).strict()).min(1).max(8)}).strict(),
-    [M.UploadChunk]:z.object({...BusinessApi.Write,uploadId:z.string(),fileIndex:z.number().int().min(0).max(7),offset:z.number().int().nonnegative(),data:z.string().max(32768)}).strict(),
-    [M.UploadFinish]:z.object({...BusinessApi.Write,uploadId:z.string(),selector:z.string().min(1).max(2000)}).strict(),
+    [M.UploadStart]:z.object({...BusinessApi.Write,files:z.array(z.object({
+      name:z.string().min(1).max(Limit.Name), mimeType:z.string().max(Limit.Mime).optional(),
+      size:z.number().int().min(0).max(Limit.FileBytes), relativePath:z.string().min(1).max(Limit.Path).optional(),
+    }).strict()).min(1).max(Limit.DirectoryFiles)}).strict().refine(p =>
+      p.files.length <= Limit.Files || p.files.every(f => f.relativePath !== undefined)),
+    [M.UploadChunk]:z.object({...BusinessApi.Write,uploadId:z.string(),fileIndex:z.number().int().min(0).max(Limit.DirectoryFiles-1),
+      offset:z.number().int().nonnegative(),data:z.string().max(Math.ceil(Limit.DirectoryChunkBytes/3)*4)}).strict(),
+    [M.UploadFinish]:z.object({...BusinessApi.Write,uploadId:z.string(),mode:z.enum(UploadMode).optional(),
+      selector:z.string().min(1).max(2000).regex(/\S/).optional()}).strict().refine(p =>
+      p.selector !== undefined || p.mode === UploadMode.Paste),
     [M.UploadDrop]:z.object({...BusinessApi.Write,uploadId:z.string()}).strict(),
     [M.DownloadStart]:z.object({...BusinessApi.Write,url:z.string().min(1).max(4096)}).strict(),
     [M.DownloadRead]:z.object({...BusinessApi.Write,downloadId:z.string(),offset:z.number().int().nonnegative()}).strict(),

@@ -1,4 +1,6 @@
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
+import { basename, extname } from 'node:path';
+import { BusinessLimit, BusinessMethod } from './business.js';
 import type { PortableStep } from './portable.js';
 import type { NetworkParams, WaitParams, RecordsParams } from './client-constants.js';
 import { randomUUID } from 'node:crypto';
@@ -53,6 +55,38 @@ export class BridgeClient {
   reloadExtension(p:{extensionId:string}){return this.call(Rpc.RELOAD_EXTENSION,p);}
   approvalStatus(p:{pendingId:string}){return this.call('approvalStatus',p);}
   listTabs(p:{sessionId:string}){return this.call('listTabs',p);}
+  /** Read on the calling machine. Neither the Broker nor the page receives a local path. */
+  async uploadFile(p: {sessionId:string; pageId:string; seq:number; selector:string; path:string; mimeType?:string}) {
+    const {sessionId, pageId, selector, path} = p;
+    const name = basename(path);
+    if (!selector.trim() || name.length > BusinessLimit.Name || !Number.isSafeInteger(p.seq) || p.seq < 1)
+      throw new ClientError('invalid_params');
+    const images: Record<string,string> = { '.png':'image/png', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.webp':'image/webp' };
+    const mimeType = p.mimeType ?? images[extname(name).toLowerCase()];
+    const file = await open(path, 'r').catch(() => { throw new ClientError('file_read_failed'); });
+    let seq = p.seq;
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.size > BusinessLimit.FileBytes) throw new ClientError('invalid_upload');
+      const {uploadId, chunkBytes} = await this.call(BusinessMethod.UploadStart, {
+        sessionId, pageId, seq: seq++, files: [{ name, mimeType, size: info.size }],
+      });
+      if (!uploadId || !Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > BusinessLimit.ChunkBytes)
+        throw new ClientError('invalid_response');
+      const buffer = Buffer.alloc(chunkBytes);
+      for (let offset = 0; offset < info.size;) {
+        const {bytesRead} = await file.read(buffer, 0, Math.min(chunkBytes, info.size - offset), offset);
+        if (!bytesRead) throw new ClientError('file_read_failed');
+        const {nextOffset} = await this.call(BusinessMethod.UploadChunk, {
+          sessionId, pageId, seq: seq++, uploadId, fileIndex: 0, offset, data: buffer.toString('base64', 0, bytesRead),
+        });
+        if (nextOffset !== offset + bytesRead) throw new ClientError('invalid_response');
+        offset = nextOffset;
+      }
+      const result = await this.call(BusinessMethod.UploadFinish, { sessionId, pageId, seq: seq++, uploadId, selector });
+      return { ...result, nextSeq: seq };
+    } finally { await file.close(); }
+  }
   createTab(p:{sessionId:string;seq:number;url?:string}){return this.call('createTab',p);}
   closeTab(p:{sessionId:string;pageId:string;seq:number}){return this.call('closeTab',p);}
   release(p:{sessionId:string;seq:number}){return this.call('release',p);}

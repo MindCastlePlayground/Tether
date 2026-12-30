@@ -129,7 +129,29 @@ Both `wait` and `assert` accept `{sessionId,pageId,condition,value,timeoutMs?}` 
 
 ## Files, dialogs and popups
 
-Use `call(method, params)` in either SDK. All file/dialog calls include `sessionId`, `pageId` and increasing `seq`; each chunk uses a new sequence number. Popup discovery requires `sessionId`; adoption requires `sessionId`, `seq`, `tabId` and `openerPageId` from the candidate.
+To upload a local screenshot, run this Node helper from the runtime directory. Use the `sessionId` and `pageId` from an automatically approved MCP session and the path of the file the user selected. Load the same client configuration as MCP, normally `.local/agent.json`. Keep the original connection open and pause other writes while the script runs.
+
+```js
+import { BridgeClient, loadConfig } from './dist/client.js';
+
+async function uploadScreenshot(sessionId, pageId, path) {
+  const client = new BridgeClient(await loadConfig('.local/agent.json'));
+  try {
+    const { nextSeq } = await client.listTabs({ sessionId });
+    return await client.uploadFile({
+      sessionId, pageId, seq: nextSeq, selector: 'input[type=file]', path,
+    });
+  } finally {
+    client.close();
+  }
+}
+```
+
+Choose a selector for one enabled file input. Hidden inputs work too. The script sends the filename, type and chunks. Specify `mimeType` if needed. The helper recognizes PNG, JPEG and WebP by extension. Continue writing at the returned `nextSeq`. Check the attachment in the page and verify submission separately. If the top-level origin changes during transfer, check the destination and grant again.
+
+Manual approvals stay on the original connection. The full MCP profile supports chunked uploads directly. Both SDKs support the following RPCs.
+
+Use `call(method, params)` with `sessionId`, `pageId` and increasing `seq` for file and dialog calls. Each chunk uses a new sequence number. Popup discovery requires `sessionId`. Adoption requires `sessionId`, `seq`, `tabId` and `openerPageId` from the candidate.
 
 | Method | Additional parameters / result |
 | --- | --- |

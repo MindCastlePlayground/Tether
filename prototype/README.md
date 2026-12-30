@@ -80,7 +80,9 @@ For an MCP client using `mcpServers`, replace the placeholder with the absolute 
 
 ## Authorization and boundaries
 
-An authenticated client receives the configured session permissions for task pages or the one explicitly selected existing tab. Page access is scoped to the client, session, and page. Several clients, such as concurrent agents, may connect with the same credential; each connection becomes its own instance (`<identity>#<id>`), policy rules still match the credential identity, and sessions are released when their connection closes. Existing pages are not closed by session cleanup; only pages created by that session may be closed. Turning off automatic approval prevents new automatic grants but does not revoke existing sessions.
+Each connection has its own instance ID (`<identity>#<id>`). Policy matches the credential identity. A script with the same credential and the `sessionId` can continue an automatically approved session. Manual grants stay on the original connection. Serialize writes across the session and use the `nextSeq` from `listTabs({sessionId})` when switching writers. See the [local upload example](../skills/tether-browser/references/sdk.md#files-dialogs-and-popups).
+
+Closing a helper leaves the original session active. Disconnecting the original client, calling `release` or revoking the session in the extension ends access. Session cleanup leaves existing pages open. Only pages created in the session can be closed through it. Turning off automatic approval affects future requests.
 
 Keep TLS and certificate pin checks enabled. The Native Host role accepts loopback connections only. The extension blocks its own network connections; page navigation intentionally communicates with requested websites. These controls do not establish that the whole browser profile has zero external traffic or isolate other processes running as the same user. See the dated [verification summary](VERIFICATION.md) for tested flows and limits.
 
@@ -96,4 +98,4 @@ File operations are page-scoped and use increasing `seq` values. Upload through 
 
 ## Troubleshooting
 
-The popup displays Broker connection state and a recovery hint. Check that the extension and runtime use matching configuration, certificates, and pin; keep the browser extension and runtime upgraded together. See [installation verification](../docs/INSTALL-VERIFICATION.md) and [v3.8.0 release notes](../docs/RELEASE-v3.8.0.md) for version-specific results.
+The popup displays Broker connection state and a recovery hint. Check that the extension and runtime use matching configuration, certificates, and pin; keep the browser extension and runtime upgraded together. See [installation verification](../docs/INSTALL-VERIFICATION.md) and [v3.9.0 release notes](../docs/RELEASE-v3.9.0.md) for version-specific results.

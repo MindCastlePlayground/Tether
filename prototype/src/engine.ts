@@ -196,6 +196,7 @@ export class Engine {
   private async execute(method:string,p:Params,before?: (target: Params | undefined, url: string) => void):Promise<Params>{
     const page=await this.page(p);
     if([BusinessMethod.UploadStart,BusinessMethod.UploadChunk,BusinessMethod.UploadFinish,BusinessMethod.UploadDrop,BusinessMethod.DownloadStart,BusinessMethod.DownloadRead,BusinessMethod.DownloadDrop,BusinessMethod.Dialog].includes(method as any)){
+      if (method === BusinessMethod.UploadFinish) this.calls.getStore()!.origin = p.origin;
       let service=this.business.get(this.key(p));if(!service){service=new Business(page,this.key(p));this.business.set(this.key(p),service);}
       return service.run(method,p);
     }

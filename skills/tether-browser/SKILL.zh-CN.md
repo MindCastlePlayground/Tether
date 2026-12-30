@@ -16,9 +16,11 @@
 ## 观察、操作和验证
 
 1. 先读 `snapshot({sessionId,pageId})`，确定唯一目标。排序、页面重新渲染或用户编辑后，重新核对记录和操作名称。跳过已完成的步骤。
-2. 同一会话的所有标签页共用一条连接，写操作串行执行。`seq` 从 1 开始，后续优先用返回的 `nextSeq`，未返回时自行递增。优先用当前 ref 执行 `fill`、`click`、指定目标的 `press` 和 `hover`。
+2. 同一会话的所有标签页只保留一个写入方，写操作串行执行。`seq` 从 1 开始，后续优先用返回的 `nextSeq`，未返回时自行递增。优先用当前 ref 执行 `fill`、`click`、指定目标的 `press` 和 `hover`。
 3. 检查 `error`，用 `after.tree` 或 `feedback.semantic` 核实结果。异步更新用 `wait` 或 `assert` 并检查 `passed`。点击成功后仍需核对受影响的记录。
 4. 单步操作失败且返回 `sideEffect:"none"` 时，纠正目标后可用新 `seq` 重试。写入超时、断连、返回 `outcome_unknown` 或出现 `pendingWrite` 时，只读核对结果。不要用重复提交来验证。
+
+[上传本地文件](references/sdk.zh-CN.md#文件对话框和弹窗)时，Node 的 `uploadFile` 可用同一凭据接续自动批准的 MCP 会话。保持 MCP 在线，切换写入方前读取 `listTabs({sessionId})` 返回的 `nextSeq`。手动批准的会话只允许原连接操作。
 
 ## 复杂页面的读取
 

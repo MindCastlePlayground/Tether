@@ -26,7 +26,7 @@ if errorlevel 1 (
   echo Tether: Cannot open the installer directory.
   goto finish
 )
-node -e "require.resolve('jsonc-parser'); require.resolve('smol-toml'); require.resolve('@clack/prompts')" >nul 2>&1
+node --input-type=module -e "await import('jsonc-parser'); await import('smol-toml'); await import('@clack/prompts'); await import('yaml')" >nul 2>&1
 if not errorlevel 1 goto ready
 where npm.cmd >nul 2>&1
 if errorlevel 1 (

@@ -42,7 +42,13 @@ export class ExtensionController {
     this.reloadTried = null;
     this.locale = new Locale(api);
     this.network = new NetworkCapture(api);
-    this.settings = new SettingsBridge(api.runtime, () => this.port);
+    this.settings = new SettingsBridge(api.runtime, () => {
+      if (!this.port && !this.stopped) {
+        clearTimeout(this.retryTimer);
+        this.connect();
+      }
+      return this.port;
+    }, () => this.status.code);
     this.reloads = new ExtensionReload(api.runtime);
   }
 
@@ -200,13 +206,13 @@ export class ExtensionController {
         this.receive(message);
       });
       this.port.onDisconnect.addListener(() => {
-        this.settings.disconnect();
         // Chrome exposes lastError only during this callback; reading it consumes it.
         const error = this.api.runtime.lastError?.message;
         this.wasConnected = false;
         void this.disconnected();
         if (!reported) this.setStatus({ state: NativeStatus.Error, code: NativeStatus.Host, detail: error });
         this.port = null;
+        this.settings.disconnect();
         if (!this.stopped) { clearTimeout(this.retryTimer); this.retryTimer = setTimeout(() => this.connect(), this.retryDelay); this.retryDelay = Math.min(this.retryDelay * 2, 30000); }
       });
     } catch {
@@ -324,12 +330,13 @@ export class ExtensionController {
     this.statusSet(pendingId, p.clientId, { status: Wire.Pending });
     this.publishPending();
     await this.notify(pendingId, p);
+    let automatic = false;
     if (this.canAutoApprove(p)) {
-      try { await this.approve(pendingId, p.tabId); }
+      try { automatic = await this.approve(pendingId, p.tabId) === true; }
       catch { if (this.pending.has(pendingId)) this.deny(pendingId); }
     }
     const result = this.results.get(pendingId);
-    if (result?.status === Wire.Approved) return { pendingId, ...result.value, status: result.status };
+    if (result?.status === Wire.Approved) return { pendingId, ...result.value, status: result.status, automatic };
     return { pendingId, status: result?.status ?? Wire.Pending };
   }
 
@@ -523,6 +530,7 @@ export class ExtensionController {
       this.clearNotice(id);
       this.publishPending();
       this.publishSessions();
+      return true;
     } catch (err) {
       if (owned && tab?.id != null) {
         try { const current=await this.api.tabs.get(tab.id);if(current.url===BrowserAction.NewTab&&current.groupId===groupId)await this.api.tabs.remove(tab.id); } catch { /* best effort rollback */ }

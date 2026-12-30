@@ -237,6 +237,10 @@ test('an explicit _ask request always waits for popup approval', async () => {
   assert.deepEqual(result, { pendingId: result.pendingId, status: Wire.Pending });
   assert.equal(c.pending.size, 1);
   assert.equal(c.sessions.size, 0);
+  await c.approve(result.pendingId, 1);
+  const manual = await c.approvalStatus({clientId:clientA, pendingId:result.pendingId});
+  assert.equal(manual.status, Wire.Approved);
+  assert.notEqual(manual.automatic, true);
 });
 
 test('auto approval returns the approved session without polling', async () => {
@@ -244,6 +248,7 @@ test('auto approval returns the approved session without polling', async () => {
   const c = new ExtensionController(api);
   const result = await c.dispatch(Wire.SessionRequest, { clientId: clientA, mode: 'newGroup' });
   assert.equal(result.status, Wire.Approved);
+  assert.equal(result.automatic, true);
   assert.ok(result.sessionId);
   assert.equal(result.pages.length, 1);
   assert.ok(Number.isInteger(result.groupId));
@@ -1052,8 +1057,14 @@ test('only the top-level options page can request settings and receive its own n
   assert.equal(replies.length,1);
   assert.deepEqual(replies[0].values,msg.values);
   handle({...msg,action:'read'},page,reply);
-  service.settings.disconnect();
+  api.native.onDisconnect.fire();
   assert.equal(replies[1].error,'unavailable');
+  assert.equal(replies[1].code, NativeStatus.Host);
+  const initial = api.nativeConnections;
+  assert.equal(handle({...msg,action:'read'}, {...page,url:api.runtime.getURL('options.html?source=test#tools')}, reply), true);
+  assert.equal(api.nativeConnections, initial + 1);
+  api.native.onMessage.fire({type:'settings.result',id:api.native.messages.at(-1).id,values:{browser:'edge'}});
+  assert.deepEqual(replies[2].values,{browser:'edge'});
 });
 
 test('capabilities expose the loaded release and build without the manifest key',async()=>{

@@ -129,7 +129,29 @@ class Task:
 
 ## 文件、对话框和弹窗
 
-两种 SDK 均使用 `call(method, params)`。文件和对话框调用都带 `sessionId`、`pageId` 和递增的 `seq`；每个分块使用新的序号。弹窗发现需要 `sessionId`；接管需要 `sessionId`、`seq` 及候选中的 `tabId`、`openerPageId`。
+上传本地截图时，让 Node 脚本从当前机器读取文件。以下示例在 runtime 目录运行，`sessionId` 和 `pageId` 来自 MCP 自动批准的会话，`path` 指向用户选定的文件。使用与 MCP 相同的客户端配置，默认是 `.local/agent.json`。原连接保持在线，脚本操作期间暂停其他写入。
+
+```js
+import { BridgeClient, loadConfig } from './dist/client.js';
+
+async function uploadScreenshot(sessionId, pageId, path) {
+  const client = new BridgeClient(await loadConfig('.local/agent.json'));
+  try {
+    const { nextSeq } = await client.listTabs({ sessionId });
+    return await client.uploadFile({
+      sessionId, pageId, seq: nextSeq, selector: 'input[type=file]', path,
+    });
+  } finally {
+    client.close();
+  }
+}
+```
+
+将选择器改为唯一、可用的文件输入框，隐藏的输入框也可用。脚本只传文件名、类型和分块内容。可显式传 `mimeType`，常见的 PNG、JPEG 和 WebP 会自动识别。成功后从返回的 `nextSeq` 继续写入。交回 MCP 前核对网页上的附件，表单是否已经提交要看网站的结果。若传输期间主页面换到其他来源，重新核对目的地和授权。
+
+手动批准的会话只能由原连接使用。完整模式下可直接通过 MCP 分块上传。两种 SDK 都支持下表中的 RPC。
+
+调用 `call(method, params)` 时，文件和对话框操作都带 `sessionId`、`pageId` 和递增的 `seq`。每个分块使用新的序号。弹窗发现需要 `sessionId`，接管需要 `sessionId`、`seq` 及候选中的 `tabId`、`openerPageId`。
 
 | 方法 | 额外参数 / 结果 |
 | --- | --- |

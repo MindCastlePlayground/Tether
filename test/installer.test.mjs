@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { parse } from 'jsonc-parser';
 import { Cli } from '../installer/cli.mjs';
@@ -32,6 +33,28 @@ async function withWindowsPlatform(run) {
   try { return await run(); }
   finally { Object.defineProperty(process, 'platform', platform); }
 }
+
+test('Windows bootstrap installs dependencies when any ESM import is missing or broken', t => {
+  const root = Fixture.root();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const batch = fs.readFileSync(path.join(Cli.ROOT, 'install.bat'), 'utf8');
+  const check = batch.match(/^node --input-type=module -e "([^"]+)" >nul 2>&1\r?$/m);
+  assert.ok(check);
+  const probe = () => spawnSync(process.execPath, ['--input-type=module', '-e', check[1]], { cwd: root, encoding: 'utf8' });
+  const deps = Object.keys(Files.json(path.join(Cli.ROOT, 'package.json')).dependencies);
+  const add = name => {
+    const dir = path.join(root, 'node_modules', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', exports: './index.mjs' }));
+    fs.writeFileSync(path.join(dir, 'index.mjs'), 'export {};\n');
+  };
+  for (const name of deps.filter(name => name !== 'yaml')) add(name);
+  assert.notEqual(probe().status, 0);
+  add('yaml');
+  assert.equal(probe().status, 0);
+  fs.unlinkSync(path.join(root, 'node_modules', 'yaml', 'index.mjs'));
+  assert.notEqual(probe().status, 0);
+});
 
 test('fresh configs for all hosts are valid and idempotent, including key reorder', () => {
   const entry = {command:'C:\\Tether\\mcp.exe', args:[], env:{BB_LANGUAGE:'en'}};

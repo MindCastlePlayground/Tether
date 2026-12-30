@@ -1,5 +1,5 @@
 import { Locale } from './i18n.js';
-import { SettingsMessage as Msg } from './protocol.js';
+import { NativeStatus, SettingsMessage as Msg } from './protocol.js';
 
 class Options {
   static Defaults = {
@@ -27,13 +27,23 @@ class Options {
   conflict = false;
   current = null;
 
-  async start() {
-    await this.locale.load();
+  localize() {
     document.documentElement.lang = this.locale.language;
     document.title = this.text('globalSettings') + ' · Tether';
     for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = this.text(el.dataset.i18n);
     for (const el of document.querySelectorAll('[data-label]')) el.setAttribute('aria-label', this.text(el.dataset.label));
     for (const el of document.querySelectorAll('[data-placeholder]')) el.placeholder = this.text(el.dataset.placeholder);
+  }
+
+  async start() {
+    await this.locale.load();
+    this.localize();
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !Object.hasOwn(changes, Locale.Key)) return;
+      const choice = changes[Locale.Key].newValue;
+      this.locale.choice = Locale.valid(choice) ? choice : Locale.Auto;
+      this.localize();
+    });
     for (const tiles of document.querySelectorAll('.tiles')) {
       for (let i = 0; i < 35; i++) tiles.append(document.createElement('i'));
     }
@@ -60,15 +70,23 @@ class Options {
     });
     window.addEventListener('scroll', () => this.highlight(), { passive: true });
     window.addEventListener('resize', () => this.highlight());
+    window.addEventListener('hashchange', () => this.highlight());
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && !this.dirty && !this.conflict) this.request(Msg.Read);
+    });
     await this.request(Msg.Read);
   }
 
   text(key) { return this.locale.get(key); }
 
   highlight() {
+    if (this.form.hidden) return;
     const links = [...document.querySelectorAll('nav a')];
     const reachedEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
-    const active = reachedEnd && window.scrollY > 0 ? links.at(-1)
+    const target = links.find(link => link.hash === location.hash);
+    const top = target && document.querySelector(target.hash).getBoundingClientRect().top;
+    const active = reachedEnd && top >= 0 && top < window.innerHeight ? target
+      : reachedEnd && window.scrollY > 0 ? links.at(-1)
       : links.findLast(link => document.querySelector(link.hash).getBoundingClientRect().top < window.innerHeight * .35);
     for (const link of links) {
       if (link === (active ?? links[0])) link.setAttribute('aria-current', 'location');
@@ -80,20 +98,27 @@ class Options {
     const result = document.querySelector('#copy-result');
     try {
       await navigator.clipboard.writeText(this.file.textContent);
-      result.textContent = this.text('settingsCopied');
-    } catch { result.textContent = this.text('settingsCopyFailed'); }
+      this.label(result, 'settingsCopied');
+    } catch { this.label(result, 'settingsCopyFailed'); }
     clearTimeout(this.copyTimer);
-    this.copyTimer = setTimeout(() => { result.textContent = ''; }, 2500);
+    this.copyTimer = setTimeout(() => { result.textContent = ''; delete result.dataset.i18n; }, 2500);
+  }
+
+  label(element, key) {
+    element.dataset.i18n = key;
+    element.textContent = this.text(key);
   }
 
   note(key, state = '') {
-    this.status.textContent = this.text(key);
+    this.label(this.status, key);
     this.status.parentElement.dataset.state = state;
   }
 
   fill(result) {
+    const opening = this.form.hidden;
     this.current = result;
     this.conflict = false;
+    document.querySelector('nav').hidden = false;
     this.form.hidden = false;
     for (const [key, fallback] of Object.entries(Options.Defaults)) {
       const control = this.form.elements.namedItem(key);
@@ -101,9 +126,10 @@ class Options {
       if (typeof fallback === 'boolean') control.checked = value;
       else control.value = value;
     }
-    this.save.textContent = this.text(result.exists ? 'settingsSave' : 'settingsCreate');
-    this.discard.textContent = this.text('settingsReset');
+    this.label(this.save, result.exists ? 'settingsSave' : 'settingsCreate');
+    this.label(this.discard, 'settingsReset');
     this.edit();
+    if (opening) document.querySelector('section:target')?.scrollIntoView();
     this.highlight();
   }
 
@@ -162,21 +188,22 @@ class Options {
     }
     if (!result?.values || result.error) {
       const error = result?.error ?? 'unavailable';
-      const key = Options.Errors[error] ?? 'settingsUnavailable';
+      const key = NativeStatus.SetupCodes.has(result?.code)
+        ? NativeStatus.Hints[result.code] : Options.Errors[error] ?? 'settingsUnavailable';
       if (this.current) {
         this.conflict ||= error === 'conflict';
         this.edit();
         this.note(key, 'error');
-        if (this.conflict) this.discard.textContent = this.text('settingsReloadDiscard');
+        if (this.conflict) this.label(this.discard, 'settingsReloadDiscard');
       } else {
-        this.message.textContent = this.text(key);
+        this.label(this.message, key);
         this.message.hidden = false;
         this.reload.disabled = false;
-        this.reload.querySelector('span').textContent = this.text('settingsRetry');
+        this.label(this.reload.querySelector('span'), 'settingsRetry');
       }
       return;
     }
-    this.reload.querySelector('span').textContent = this.text('settingsRefresh');
+    this.label(this.reload.querySelector('span'), 'settingsRefresh');
     this.fill(result);
     if (writing) this.note('settingsSaved', 'saved');
   }

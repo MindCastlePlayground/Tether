@@ -40,6 +40,8 @@ export class Broker {
     return tasks;
   }
   private host?:WebSocket; private clients=new Map<string,WebSocket>();
+  // Only automatic grants can be used by a second connection with the same credential.
+  private shared = new Map<string, string>();
   private pending=new Map<string,Pending>();private ledger=new Map<string,Ledger>();
   private engine=new Engine((m,p)=>this.forward(m,p),(p,url)=>this.policy.check(Broker.identity(p.clientId),Action.Observe,url)!==Effect.Deny);
   private servers:Server[]=[];private sockets=new Set<WebSocket>();
@@ -142,11 +144,21 @@ export class Broker {
     ws.on('close',()=>{
       this.sockets.delete(ws);
       if(identity===Wire.Host){this.host=undefined;this.engine.drop();for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(Error('host_disconnected'));}this.pending.clear();for(const c of this.clients.values())c.close(1011);}
-      else{this.clients.delete(identity);this.tasks(identity).drop(identity);this.engine.drop(identity);void this.forward(Method.Lost,{clientId:identity}).catch(()=>{});for(const key of this.ledger.keys())if(key.startsWith(identity+'/'))this.ledger.delete(key);}
+      else{
+        this.clients.delete(identity);
+        for (const [session, owner] of this.shared) if (owner === identity) this.shared.delete(session);
+        this.tasks(identity).drop(identity);
+        this.engine.drop(identity);
+        void this.forward(Method.Lost,{clientId:identity}).catch(()=>{});
+        for(const key of this.ledger.keys())if(key.startsWith(identity+'/'))this.ledger.delete(key);
+      }
     });
   }
   private instance(identity:string):string{let id:string;do id=identity+Wire.Instance+randomUUID().slice(0,8);while(this.clients.has(id));return id;}
-  static identity(clientId:string):string{return clientId.split(Wire.Instance)[0];}
+  static identity(clientId:string):string{
+    const split = clientId.lastIndexOf(Wire.Instance);
+    return split < 0 ? clientId : clientId.slice(0, split);
+  }
   private send(ws:WebSocket,msg:RPC):void{
     let body=JSON.stringify(msg);
     if(Buffer.byteLength(body)>Limit.Frame){
@@ -169,14 +181,32 @@ export class Broker {
       catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}
     });
   }
+  private async sessionClient(clientId: string, {method, params}: RPC): Promise<string> {
+    if (!method || !params || typeof params.sessionId !== 'string') return clientId;
+    const {sessionId, pageId} = params;
+    if (!(WRITES.has(method) || Find.Reads.has(method) || method === Method.Tabs || method === Method.Network ||
+        method === BusinessApi.PopupCandidates || method === Support.Wait || method === Support.Assert ||
+        method === Support.Trace || method === Support.Preset)) return clientId;
+    const owner = this.shared.get(sessionId);
+    if (!owner || owner === clientId || Broker.identity(owner) !== Broker.identity(clientId)) return clientId;
+    // A popup revocation must take effect even on retries served from the owner's write ledger.
+    const tabs = await this.forward(Method.Tabs, { clientId: owner, sessionId });
+    if (!this.clients.has(clientId) || !this.clients.has(owner) || this.shared.get(sessionId) !== owner)
+      throw Error('client_disconnected');
+    if (pageId && !(tabs.pages ?? tabs).some((page: Params) => page.pageId === pageId))
+      throw Error('page_forbidden');
+    return owner;
+  }
   async handle(clientId:string,msg:RPC):Promise<any>{
     const start=Date.now();
     const who = Broker.identity(clientId);
     const params = msg.params ?? {};
-    const log = msg.method === Method.Fill && this.tasks(clientId).tracked({ ...params, clientId })
-      ? { ...params, value: undefined } : params;
+    let log = msg.method === Method.Fill ? { ...params, value: undefined } : params;
     try {
-      const result = await this.dispatch(clientId,msg);
+      if(msg.jsonrpc!==Wire.Version||msg.id===undefined||!msg.method||!(PUBLIC.has(msg.method)||Support.Methods.includes(msg.method))||!msg.params||typeof msg.params!=='object'||Array.isArray(msg.params)||Object.hasOwn(msg.params,'clientId'))throw Error('invalid_request');
+      const owner = await this.sessionClient(clientId, msg);
+      if (msg.method === Method.Fill && !this.tasks(owner).tracked({ ...params, clientId: owner })) log = params;
+      const result = await this.dispatch(owner, msg, clientId);
       this.journal.add(who, msg.method ?? 'invalid', start, result);
       this.trace.note(who, msg.method ?? '', log, result);
       if (result?.timing && params.timing === true && msg.method && Find.Interactions.has(msg.method))
@@ -189,8 +219,8 @@ export class Broker {
       throw e;
     }
   }
-  private async dispatch(clientId:string,msg:RPC):Promise<any>{
-    if(msg.jsonrpc!==Wire.Version||msg.id===undefined||!msg.method||!(PUBLIC.has(msg.method)||Support.Methods.includes(msg.method))||!msg.params||typeof msg.params!=='object'||Array.isArray(msg.params)||Object.hasOwn(msg.params,'clientId'))throw Error('invalid_request');
+  private async dispatch(clientId:string,msg:RPC,caller:string):Promise<any>{
+    if(!msg.method||!msg.params)throw Error('invalid_request');
     if(msg.method===Support.Records)return this.journal.read(Broker.identity(clientId),msg.params.op??'list');
     if (msg.method === Support.Trace && ['tasks', 'resume', 'discard'].includes(msg.params.op)) {
       const p = msg.params;
@@ -202,9 +232,9 @@ export class Broker {
       if (msg.params.id !== undefined || msg.params.steps !== undefined) throw Error('invalid_params');
       const value = this.tasks(clientId).preset(msg.params);
       if (msg.params.op !== 'run') return value;
-      return this.dispatch(clientId, { ...msg, method: Method.Execute, params: value });
+      return this.dispatch(clientId, { ...msg, method: Method.Execute, params: value }, caller);
     }
-    if(msg.method===Support.Preset)return this.presets.execute(Broker.identity(clientId),msg.params,(method,params)=>this.handle(clientId,{jsonrpc:Wire.Version,id:msg.id,method,params}));
+    if(msg.method===Support.Preset)return this.presets.execute(Broker.identity(clientId),msg.params,(method,params)=>this.handle(caller,{jsonrpc:Wire.Version,id:msg.id,method,params}));
     if(msg.method===Support.Diagnose){
       let browser;let code;try{browser=await this.forward(Method.Capabilities,{clientId});}catch(e){code=(e as Error).message;}
       const versionMatch=browser?.version?browser.version===Brand.Version:null;
@@ -222,7 +252,7 @@ export class Broker {
       let url: string | undefined;
       const result = await Conditions.run({...msg.params,clientId}, async (method,p) => {
         const {clientId: _, ...params} = p;
-        const read = await this.dispatch(clientId,{jsonrpc:Wire.Version,id:msg.id,method,params});
+        const read = await this.dispatch(clientId,{jsonrpc:Wire.Version,id:msg.id,method,params},caller);
         url = read.url;
         return read;
       });
@@ -286,7 +316,10 @@ export class Broker {
     // A dialog may arrive while the earlier click is still checking page policy.
     // Reserve its sequence without expiring that earlier request.
     if(!dialog)l.high=params.seq;
-    const result=(dialog?Promise.resolve():l.tail.catch(()=>{})).then(()=>{if(!this.clients.has(clientId))throw Error('client_disconnected');return this.run(msg.method!,params);});
+    const result=(dialog?Promise.resolve():l.tail.catch(()=>{})).then(()=>{
+      if (!this.clients.has(clientId) || !this.clients.has(caller)) throw Error('client_disconnected');
+      return this.run(msg.method!,params);
+    });
     l.tail=dialog?Promise.allSettled([l.tail,result]).then(()=>{}):result;l.records.set(params.seq,{body,result,at:Date.now()});return result;
   }
   private async pageUrl(p: Params, pendingNavigationOnly = false): Promise<string> {
@@ -352,6 +385,10 @@ export class Broker {
       if(!page)throw Error('page_forbidden');
       const action=method.startsWith('upload')?Action.Fill:method===BusinessMethod.Dialog?Action.Click:Action.Observe;
       if(this.policy.check(Broker.identity(p.clientId),action,page.url??null)===Effect.Deny)throw Error(PolicyKey.Denied);
+      if (method === BusinessMethod.UploadStart || method === BusinessMethod.UploadFinish) {
+        if (!/^https?:\/\//i.test(page.url)) throw Error('page_forbidden');
+        p.origin = new URL(page.url).origin;
+      }
       return this.engine.run(method,p);
     }
     if(method===Method.Network){
@@ -411,15 +448,25 @@ export class Broker {
     if (method === Method.Request || method === Method.Status) {
       const { goal, rules, next, ...params } = p;
       const grant = await this.forward(method, params);
+      if (method === Method.Request && grant.status === 'approved' && grant.automatic === true &&
+          typeof grant.sessionId === 'string' && this.clients.has(p.clientId))
+        this.shared.set(grant.sessionId, p.clientId);
       return tasks.grant(p.clientId, p, grant);
     }
     if (method === Method.Navigate) tasks.begin(p, method, p.url);
     const result=await this.forward(method,p);
+    if (method === Method.Tabs && this.shared.get(p.sessionId) === p.clientId) {
+      const ledger = this.ledger.get(p.clientId + '/' + p.sessionId);
+      return { ...result, nextSeq: ledger ? Math.max(...ledger.records.keys()) + 1 : 1 };
+    }
     if (method === Method.Create) return tasks.newPage(p, result);
     if (method === Method.Navigate) return tasks.finish(p, result);
     if (method === Method.Release || method === Method.Close)
       tasks.drop(p.clientId, p.sessionId, method === Method.Close ? p.pageId : undefined);
-    if(method===Method.Release)this.engine.drop(p.clientId,p.sessionId);
+    if (method === Method.Release) {
+      if (this.shared.get(p.sessionId) === p.clientId) this.shared.delete(p.sessionId);
+      this.engine.drop(p.clientId,p.sessionId);
+    }
     return result;
   }
   static validate(method:string,p:Params):void{

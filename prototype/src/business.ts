@@ -32,7 +32,7 @@ export class BusinessSelector {
 }
 
 type Download = { reader: import('playwright-core').JSHandle; name: string; mime: string; total: number; offset: number; reserve:number; expires: number };
-type Upload = { files: Array<{name:string;mimeType:string;size:number;parts:Buffer[];received:number}>; total:number; received:number; expires:number };
+type Upload = { files: Array<{name:string;mimeType:string;size:number;parts:Buffer[];received:number}>; total:number; received:number; expires:number; origin?:string };
 type Dialog = { id: string; type: string; message: string; defaultValue: string; handle: import('playwright-core').Dialog; timer: ReturnType<typeof setTimeout> };
 
 /** Page scoped file operations and JavaScript dialog control. */
@@ -71,7 +71,7 @@ export class Business {
     if(!Array.isArray(p.files)||!p.files.length||p.files.length>BusinessLimit.Files)throw Error('invalid_upload');
     const files=p.files.map((f:Params)=>{if(typeof f?.name!=='string'||!f.name||f.name.length>BusinessLimit.Name||/[\\/\0]/.test(f.name)||!Number.isSafeInteger(f.size)||f.size<0||f.size>BusinessLimit.FileBytes)throw Error('invalid_upload');return{name:f.name,mimeType:typeof f.mimeType==='string'&&f.mimeType.length<=BusinessLimit.Mime?f.mimeType:'application/octet-stream',size:f.size,parts:[],received:0};});
     const total=files.reduce((n:number,f:any)=>n+f.size,0);if(total>BusinessLimit.UploadBytes||this.storedBytes+total>BusinessLimit.StoreBytes)throw Error('upload_store_full');
-    const id=crypto.randomUUID();this.uploads.set(id,{files,total,received:0,expires:Date.now()+BusinessLimit.StoreMs});this.storedBytes+=total;
+    const id=crypto.randomUUID();this.uploads.set(id,{files,total,received:0,expires:Date.now()+BusinessLimit.StoreMs,origin:p.origin});this.storedBytes+=total;
     return{uploadId:id,chunkBytes:BusinessLimit.ChunkBytes};
   }
 
@@ -87,16 +87,40 @@ export class Business {
     const upload=this.uploads.get(p.uploadId);if(!upload||upload.expires<=Date.now()||upload.received!==upload.total||upload.files.some(f=>f.received!==f.size)||typeof p.selector!=='string'||!p.selector)throw Error('upload_incomplete');
     let handle:import('playwright-core').ElementHandle|null=null;const token=crypto.randomUUID();
     try {
+      if (upload.origin !== p.origin) throw Error('page_forbidden');
       const loc=this.fileLocator(p.selector);
-      if (await loc.count() !== 1 || await loc.getAttribute('type') !== 'file') throw Error('file_input_not_unique');
+      if (await loc.count() !== 1) throw Error('file_input_not_unique');
       handle=await loc.elementHandle();if(!handle)throw Error('file_input_not_unique');
+      const input = await handle.evaluate(el => el instanceof HTMLInputElement && el.type === 'file'
+        ? { multiple: el.multiple, disabled: el.matches(':disabled') } : null);
+      if (!input) throw Error('file_input_not_unique');
+      if (input.disabled) throw Error('file_input_disabled');
+      if (!input.multiple && upload.files.length > 1) throw Error('file_input_single');
       // Stage inside the selected element's frame so OOPIF controls work too.
       for(let i=0;i<upload.files.length;i++){
         const f=upload.files[i];
         await handle.evaluate((el:any,{token,index,name,type,size})=>{const root=globalThis as any;root.__tetherUpload??={};root.__tetherUpload[token]??=[];root.__tetherUpload[token][index]={name,type,size,parts:[]};},{token,index:i,name:f.name,type:f.mimeType,size:f.size});
         for(const part of f.parts)await handle.evaluate((el:any,{token,index,data})=>{(globalThis as any).__tetherUpload[token][index].parts.push(data);},{token,index:i,data:part.toString('base64')});
       }
-      await handle.evaluate((el:any,token:string)=>{const entries=(globalThis as any).__tetherUpload[token];const files=entries.map((f:any)=>{const chunks=f.parts.map((x:string)=>Uint8Array.from(atob(x),c=>c.charCodeAt(0)));const bytes=new Uint8Array(f.size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}if(offset!==f.size)throw Error('upload_incomplete');return new File([bytes],f.name,{type:f.type});});const transfer=new DataTransfer();for(const file of files)transfer.items.add(file);el.files=transfer.files;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));},token);
+      const applied = await handle.evaluate((el, token) => {
+        if (!(el instanceof HTMLInputElement) || el.type !== 'file' || !el.isConnected || el.matches(':disabled')) return false;
+        const entries = (globalThis as any).__tetherUpload[token];
+        if (!el.multiple && entries.length > 1) return false;
+        const transfer = new DataTransfer();
+        for (const entry of entries) {
+          const chunks = entry.parts.map((data: string) => Uint8Array.from(atob(data), c => c.charCodeAt(0)));
+          const file = new File(chunks, entry.name, { type: entry.type });
+          if (file.size !== entry.size) return false;
+          transfer.items.add(file);
+        }
+        el.files = transfer.files;
+        if (el.files.length !== entries.length || Array.from(el.files).some((file, i) =>
+          file.name !== entries[i].name || file.size !== entries[i].size)) return false;
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }, token);
+      if (!applied) throw Error('file_input_not_applied');
       return { sideEffect: 'applied', files: upload.files.map(f => ({ name: f.name, bytes: f.size })) };
     } finally {
       await handle?.evaluate((_el:any,t:string)=>{delete (globalThis as any).__tetherUpload?.[t];},token).catch(()=>{});

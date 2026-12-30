@@ -21,9 +21,11 @@ Only for `pending`, request popup approval and poll `approvalStatus({pendingId})
 ## Inspect, act and verify
 
 1. Start with `snapshot({sessionId,pageId})`. Identify one target. Recheck the record and action label after sorting, rerendering or user edits. Skip completed steps.
-2. Serialize writes across the session's tabs on one connection. Start `seq` at 1, then use `nextSeq` or increment. Prefer current refs for `fill`, `click`, targeted `press` and `hover`.
+2. Use one writer at a time across the session's tabs. Start `seq` at 1, then use `nextSeq` or increment. Prefer current refs for `fill`, `click`, targeted `press` and `hover`.
 3. Check `error`, then verify the requested change using `after.tree` or `feedback.semantic`. For delayed results use `wait` or `assert` and check `passed`. Verify the affected record even if the click succeeded.
 4. For a failed direct action with `sideEffect:"none"`, correct the target before retrying with a new `seq`. After a timeout, disconnect, `outcome_unknown` or `pendingWrite`, use reads to establish the outcome. Never resubmit as a check.
+
+For a [local file upload](references/sdk.md#files-dialogs-and-popups), Node's `uploadFile` can use an automatically approved MCP session with the same credential. Keep MCP connected and read `listTabs({sessionId}).nextSeq` before switching writers. Manual grants stay on the original connection.
 
 ## Reading dense pages
 
